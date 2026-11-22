@@ -1,95 +1,219 @@
-# টাকা যায় কই? (Money Tracking)
+# টাকা যায় কই? · v2.2.0
 
-A simple monthly expense tracker for your phone, in Bangla and English. It works offline with no account. Signing in once turns on backup and sync through Supabase.
+মাসের খরচের হিসাব রাখার মোবাইল ওয়েব অ্যাপ, বাংলা আর ইংরেজিতে। একাউন্ট ছাড়াই ফোনে চলে, নেট ছাড়াও। একবার সাইন ইন করলে Supabase-এ ব্যাকআপ আর সিঙ্ক চালু হয়। অ্যাপটা GitHub Pages থেকে চলে, আর ডেটা থাকে Supabase-এ।
 
-## What's in the folder
+---
 
-| File | What it does |
+## ০. ফাইলগুলো কী
+
+| ফাইল | কাজ | তুমি বদলাবে? |
+|---|---|---|
+| `config.js` | Supabase URL ও key, বিকাশ নম্বর, দাম, ট্রায়াল, ফ্রি লিমিট | **হ্যাঁ** |
+| `supabase.sql` | ডেটাবেসের টেবিল, নিরাপত্তার নিয়ম, অ্যাডমিন | শুধু শেষ লাইনে অ্যাডমিন ইমেইল |
+| `index.html`, `app.js`, `styles.css` | অ্যাপ | না |
+| `i18n.js` | অ্যাপের সব বাংলা/ইংরেজি লেখা, খাত, আইকন, রং, ফন্ট | লেখা বদলাতে চাইলে |
+| `store.js` | ব্যাকআপ ও সিঙ্ক | না |
+| `charts.js`, `icons.js`, `payments.js` | চার্ট, আইকন, পেমেন্ট | না |
+| `admin.html`, `admin.js` | অ্যাডমিন পাতা: পেমেন্ট যাচাই আর মতামত | না |
+| `sw.js`, `manifest.webmanifest`, `icons/`, `fonts/` | হোম স্ক্রিনে ইনস্টল, অফলাইন চালানো, আইকন, বাংলা ফন্ট | প্রতি আপডেটে `sw.js`-এ ভার্সন বাড়াবে (নিচে আছে) |
+
+`config.js`-এ `SUPABASE_URL = ""` থাকলে অ্যাপ **ডেমো মোডে** চলে। তখন সব ডেটা শুধু ওই ফোনের ব্রাউজারে থাকে।
+
+---
+
+## A. অ্যাপ আগে থেকে চালু থাকলে (আপডেট, ১০–১৫ মিনিট)
+
+v2.0 বা v2.1 আগে থেকে GitHub আর Supabase-এ চালু থাকলে শুধু এই ৫টা ধাপ। কোনো ডেটা মুছবে না।
+
+### ধাপ A১ · Supabase-এ নতুন SQL চালাও
+1. `supabase.sql` খোলো। একদম শেষের `CHANGE ME` লেখা লাইনে `your-email@example.com`-এর জায়গায় তোমার অ্যাডমিন ইমেইল বসাও।
+2. Supabase → তোমার প্রজেক্ট → **SQL Editor** → **New query**।
+3. পুরো ফাইলের লেখা কপি করে বসাও, তারপর **Run** চাপো।
+4. নিচে **Success. No rows returned** দেখালে কাজ হয়ে গেছে।
+
+> এই ফাইল বারবার চালানো নিরাপদ। যা নেই শুধু সেটা যোগ করে, কোনো ডেটা মোছে না।
+> এবার যোগ হচ্ছে: একাধিক শেয়ার্ড খাতা, ফ্রি প্ল্যানের লিমিট (১টা খাতা আর ৪ জন), খরচ মূল খাতায় যাবে কি না তার তথ্য, আর মতামতের টেবিল।
+
+### ধাপ A২ · `config.js` ঠিক করো
+নতুন `config.js`-এ কয়েকটা নতুন সেটিং আছে, তাই পুরানোটা রেখে দিলে চলবে না। GitHub-এ এখন যে `config.js` আছে, সেখান থেকে এই ৩টা মান নতুন ফাইলে কপি করো:
+
+| মান | কোথায় পাবে |
 |---|---|
-| `index.html`, `styles.css`, `app.js` | The app |
-| `i18n.js` | All Bangla/English text, the 8 starting categories, category suggestions, 183 icons, 9 colours, 5+5 fonts. **Edit wording here.** |
-| `config.js` | **Your settings**: Supabase URL and key, bKash number, price, trial days |
-| `store.js` | Backup and sync (Supabase, or demo mode when `SUPABASE_URL` is empty) |
-| `charts.js`, `icons.js` | Charts and line icons |
-| `payments.js` | Payment module: manual bKash TrxID now, gateway later |
-| `admin.html`, `admin.js` | Your page for approving bKash payments |
-| `supabase.sql` | Database tables, security rules and admin functions. Run once in Supabase. |
-| `sw.js`, `manifest.webmanifest`, `icons/`, `fonts/` | Install-to-home-screen, offline support, the app icon and the default Bangla font |
+| `SUPABASE_URL` | পুরানো `config.js` |
+| `SUPABASE_ANON_KEY` | পুরানো `config.js` |
+| `BKASH_NUMBER` | পুরানো `config.js` |
 
-## 1. Try it first
+### ধাপ A৩ · GitHub-এ আপলোড করো
+1. zip খুলে নাও।
+2. GitHub → তোমার রিপো → **Add file** → **Upload files**।
+3. zip-এর সব ফাইল আর `fonts` ও `icons` ফোল্ডার একসাথে টেনে আনো। একই নামের ফাইলগুলো বদলে যাবে।
+4. নিচে মেসেজ লেখো `v2.2.0`, তারপর **Commit changes** চাপো।
 
-With `SUPABASE_URL = ""` in `config.js` the app runs in **demo mode**. Sign-in and backup are simulated in the browser, so you can try everything, including `admin.html`.
+### ধাপ A৪ · ফোনে আপডেট নাও
+1. ১–২ মিনিট অপেক্ষা করো। GitHub Pages আপডেট হতে একটু সময় লাগে। রিপোর **Actions** ট্যাবে সবুজ টিক এলে বুঝবে আপডেট শেষ।
+2. ফোনে অ্যাপ পুরো বন্ধ করো: রিসেন্ট অ্যাপ থেকে সরিয়ে দাও। তারপর আবার খোলো।
+3. সেটিংসের একদম নিচে **v2.2.0** দেখালে আপডেট হয়ে গেছে। না দেখালে আরেকবার বন্ধ করে খোলো।
 
-```bash
-python3 -m http.server 8080      # then open http://localhost:8080
+### ধাপ A৫ · চালিয়ে দেখো
+নিচের **"টেস্ট চেকলিস্ট"** দেখো।
+
+---
+
+## B. প্রথমবার চালু করলে (নতুন করে, ৩০–৪০ মিনিট)
+
+### ধাপ B১ · Supabase প্রজেক্ট বানাও
+1. https://supabase.com → সাইন ইন → **New project**।
+2. নাম দাও, যেমন `taka-jay-koi`। একটা শক্ত **Database password** দাও আর কোথাও লিখে রাখো।
+3. **Region** বাছো **Singapore**, বাংলাদেশ থেকে এটাই সবচেয়ে কাছে। তারপর **Create new project**।
+4. প্রজেক্ট তৈরি হতে ১–২ মিনিট লাগে।
+
+### ধাপ B২ · ডেটাবেস বানাও (SQL)
+উপরের **ধাপ A১**-এর মতো করো: অ্যাডমিন ইমেইল বসাও → **SQL Editor** → **New query** → পুরো ফাইল বসাও → **Run**।
+
+### ধাপ B৩ · সাইন ইনের সেটিং
+1. **Authentication → Sign In / Providers → Email**:
+   - **Enable Email provider** চালু রাখো।
+   - **Confirm email** চালু রাখো, যাতে ইউজারকে ইমেইল ভেরিফাই করতে হয়।
+2. **Authentication → URL Configuration**:
+   - **Site URL**-এ দাও তোমার অ্যাপের ঠিকানা, যেমন `https://USERNAME.github.io/REPO/`। শেষের `/` সহ।
+   - **Redirect URLs**-এ **Add URL** চেপে একই ঠিকানা দাও, আর আরেকটা দাও শেষে `*` লাগিয়ে: `https://USERNAME.github.io/REPO/*`।
+
+> ভেরিফাই বা পাসওয়ার্ড বদলানোর লিংকে চাপলে `localhost` খুললে বুঝবে এই ধাপে ভুল আছে।
+
+### ধাপ B৪ · ইমেইল পাঠানোর ব্যবস্থা (Gmail দিয়ে)
+Supabase নিজে ঘণ্টায় মাত্র ২টা ইমেইল পাঠায়, আর সেগুলোও শুধু প্রজেক্টের টিম মেম্বারদের কাছে যায়। তাই ইউজারদের ভেরিফাই ইমেইল পাঠাতে নিজের Gmail জুড়ে দিতে হবে।
+
+1. **Gmail-এ App password বানাও:**
+   - Google Account → **Security** → **2-Step Verification** চালু করো।
+   - তারপর https://myaccount.google.com/apppasswords → নাম দাও `supabase` → **Create**।
+   - ১৬ অক্ষরের পাসওয়ার্ড দেখাবে। স্পেস বাদ দিয়ে কপি করে রাখো।
+   - আগে অন্য কোনো প্রজেক্টের জন্য বানিয়ে থাকলে সেটাও ব্যবহার করা যায়, তবে প্রতিটা Supabase প্রজেক্টে আলাদা করে বসাতে হয়।
+2. **Supabase → Authentication → Emails → SMTP Settings** → **Enable custom SMTP** চালু করো:
+
+| ঘর | কী বসাবে |
+|---|---|
+| Sender email | তোমার Gmail ঠিকানা |
+| Sender name | `টাকা যায় কই?` |
+| Host | `smtp.gmail.com` |
+| Port | `465` |
+| Username | তোমার Gmail ঠিকানা |
+| Password | ১৬ অক্ষরের App password |
+
+3. **Save** চাপো।
+4. **Authentication → Rate Limits** → **Rate limit for sending emails** বাড়িয়ে ৩০ বা তার বেশি করো → **Save**।
+
+### ধাপ B৫ · Supabase-এর key নাও
+1. **Project Settings → Data API** থেকে **Project URL** কপি করো। দেখতে এরকম: `https://abcd1234.supabase.co`।
+2. **Project Settings → API Keys** থেকে **Publishable key** কপি করো। এটা শুরু হয় `sb_publishable_` দিয়ে। পুরানো প্রজেক্টে এর বদলে **anon public** key থাকে, সেটাও চলবে।
+
+> ⚠️ **secret** বা **service_role** key কখনো অ্যাপে বসাবে না। ওই key দিয়ে সব নিরাপত্তা নিয়ম পার হওয়া যায়।
+> publishable/anon key অ্যাপে রাখা নিরাপদ। ডেটা রক্ষা করে ডেটাবেসের নিয়ম (RLS), key না।
+
+### ধাপ B৬ · `config.js` পূরণ করো
+```js
+export const SUPABASE_URL = "https://abcd1234.supabase.co";
+export const SUPABASE_ANON_KEY = "sb_publishable_xxxxxxxx";
+export const BKASH_NUMBER = "017XXXXXXXX";
 ```
+বাকি সেটিং যেমন আছে রেখে দাও।
 
-## 2. Supabase setup
+### ধাপ B৭ · GitHub Pages-এ তোলো
+1. GitHub → **New repository** → নাম দাও, যেমন `taka-jay-koi` → **Public** → **Create repository**।
+2. **uploading an existing file** লিংকে চাপো। zip-এর সব ফাইল আর `fonts` ও `icons` ফোল্ডার টেনে আনো → **Commit changes**।
+3. রিপোর **Settings → Pages** → **Source: Deploy from a branch** → Branch **main**, ফোল্ডার **/(root)** → **Save**।
+4. ১–২ মিনিট পর উপরে ঠিকানা দেখাবে: `https://USERNAME.github.io/taka-jay-koi/`। এই ঠিকানাটাই **ধাপ B৩**-এ বসাতে হবে।
 
-| Step | Where | What to do |
+### ধাপ B৮ · নিজেকে অ্যাডমিন বানাও
+1. অ্যাপ খোলো → সেটিংস → **ব্যাকআপ** → SQL-এ যে ইমেইল বসিয়েছিলে সেটা দিয়ে একাউন্ট খোলো।
+2. ইমেইলে আসা লিংকে চেপে ভেরিফাই করো, তারপর অ্যাপে সাইন ইন করো।
+3. সেটিংসের নিচে **অ্যাডমিন পাতা** বাটন দেখাবে। অথবা সরাসরি খোলো: `https://USERNAME.github.io/taka-jay-koi/admin.html`।
+
+> SQL চালানোর পরে অ্যাডমিন ইমেইল বদলাতে চাইলে SQL Editor-এ চালাও:
+> `insert into public.admins(email) values ('new@gmail.com');`
+
+### ধাপ B৯ · ফোনে ইনস্টল করো
+Chrome-এ অ্যাপ খোলো → উপরের **⋮** → **Add to Home screen** বা **Install app**। এরপর অ্যাপটা অন্য সাধারণ অ্যাপের মতো খুলবে।
+
+---
+
+## টেস্ট চেকলিস্ট
+
+দুটো ফোন বা দুটো ব্রাউজার নিয়ে এভাবে দেখো:
+
+| # | কী করবে | কী হওয়া উচিত |
 |---|---|---|
-| 1 | supabase.com → **New project** | Region: **Singapore**. Save the database password. |
-| 2 | **SQL Editor → New query** | Open `supabase.sql` and change `your-email@example.com` on the last lines to **your email**. Paste everything and press **Run**. It should say *Success*. |
-| 3 | **Project Settings → API Keys** | Copy the **Project URL** and the **publishable / anon key** into `config.js` (`SUPABASE_URL`, `SUPABASE_ANON_KEY`). Never put the secret / `service_role` key in the app. |
-| 4 | `config.js` | Set `BKASH_NUMBER`. |
-| 5 | **Authentication → Sign In / Providers → Email** | Keep Email on. **Confirm email**: on is safer, because users verify their email once before signing in. Off makes sign-up instant. The app handles both. |
+| ১ | সাইন ইন ছাড়া একটা খরচ লেখো | হোমে দেখাবে, নেট ছাড়াও |
+| ২ | সেটিংস → ব্যাকআপ → নতুন একাউন্ট খোলো | ইমেইলে ভেরিফাই লিংক আসবে |
+| ৩ | ভেরিফাই করে সাইন ইন করো | সেটিংসে "ব্যাকআপ চালু" দেখাবে, আগের খরচ থেকে যাবে |
+| ৪ | সেটিংস → শেয়ার্ড খাতা → **খাতা খোলো** | একটা ৬ অক্ষরের কোড পাবে |
+| ৫ | দ্বিতীয় ফোনে অন্য একাউন্ট দিয়ে কোডটা দিয়ে যোগ দাও | খাতাটা খুলবে, দুজনের নাম দেখাবে |
+| ৬ | দুই ফোনেই খরচ লেখার সময় উপরের চিপে শেয়ার্ড খাতা বেছে খরচ লেখো | এক মিনিটের মধ্যে, বা অ্যাপ আবার খুললে, দুই ফোনেই দেখাবে |
+| ৭ | মূল খাতা খোলো | শুধু নিজের লেখা খরচ মূল খাতায় দেখাবে, অন্যজনেরটা না |
+| ৮ | সেটিংস → **মতামত ও সমস্যা জানাও** থেকে কিছু পাঠাও | `admin.html` → 💬 মতামত ট্যাবে দেখাবে |
+| ৯ | ফ্রি ইউজার দিয়ে বিকাশ TrxID জমা দাও | অ্যাডমিন পাতার 💳 পেমেন্ট ট্যাবে "অপেক্ষায়" দেখাবে |
+| ১০ | অ্যাডমিন পাতায় **Approve** চাপো | ইউজারের ফোনে Pro চালু হবে |
 
-## 3. GitHub Pages
+---
 
-| Step | Where | What to do |
+## রোজকার কাজ: অ্যাডমিন পাতা
+
+`admin.html`-এ দুইটা ট্যাব আছে:
+
+- **💳 পেমেন্ট:**
+  - কেউ বিকাশে ৮৯ টাকা পাঠিয়ে TrxID জমা দিলে এখানে "অপেক্ষায়" দেখাবে।
+  - বিকাশ অ্যাপের **Statement**-এ TrxID আর টাকার অঙ্ক মিলিয়ে **Approve** চাপো। না মিললে **Reject**।
+  - কেউ অন্যভাবে টাকা দিলে নিচে তার ইমেইল দিয়ে হাতে Pro দেওয়া যায়।
+- **💬 মতামত:**
+  - ইউজারদের পাঠানো সমস্যা, ফিচারের ইচ্ছা আর মতামত, সবচেয়ে নতুনটা উপরে।
+  - ধরন বা "নতুন" দিয়ে ফিল্টার করা যায়।
+  - **✓ দেখেছি** চাপলে মতামতটা হালকা রঙে দেখাবে। **🗑 মুছে ফেলো** চাপলে মুছে যাবে।
+  - ইমেইলে চাপলে সরাসরি মেইল লেখা যায়, ফোন নম্বরে চাপলে কল দেওয়া যায়।
+
+অ্যাডমিন শুধু পেমেন্ট আর মতামত দেখতে পারে, অ্যাপের ভেতর থেকে কারো খরচ দেখতে পারে না।
+
+---
+
+## পরে কিছু বদলাতে চাইলে
+
+| কী বদলাবে | কোথায় | মনে রাখো |
 |---|---|---|
-| 1 | GitHub → **New repository** | Upload all the files from this folder to the root. |
-| 2 | Repo **Settings → Pages** | Source: *Deploy from a branch*, branch `main`, folder `/ (root)`. Wait a minute for the link, e.g. `https://yourname.github.io/taka-jay-koi/` |
-| 3 | Supabase **Authentication → URL Configuration** | **Site URL** = your GitHub Pages link. Under **Redirect URLs**, add the same link followed by `**`. Without this, email verification and password-reset links won't open the app. |
-| 4 | The app | Open the link → **সেটিংস → ব্যাকআপ → সাইন ইন** with your admin email. Then open `…/admin.html`. |
+| বিকাশ নম্বর | `config.js` → `BKASH_NUMBER` | |
+| ট্রায়ালের দিন | `config.js` → `TRIAL_DAYS` **এবং** `supabase.sql` → `trial_days` | দুই জায়গায় একই সংখ্যা দেবে, তারপর SQL আবার চালাবে |
+| ফ্রিতে কয়টা খাতা / কতজন | `config.js` → `FREE_BOOKS`, `FREE_MEMBERS` **এবং** `supabase.sql` → `free_books`, `free_members` | একই |
+| ফ্রিতে কয়টা খাত | `config.js` → `FREE_CATS` | |
+| Pro-র দাম | `config.js` → `PRO_PRICE` **এবং** ডেটাবেসে নিচের SQL | |
+| অ্যাপের কোনো লেখা | `i18n.js` | |
 
-**Updates:** when you change files, bump `V` in `sw.js` (e.g. `tk-v2.0.1`) so phones load the new version.
-
-## 4. Daily admin work (bKash)
-
-1. A user sends ৳89 by bKash and enters the TrxID in the app. Payment needs a signed-in account.
-2. Open `yoursite/admin.html` and look under **⏳ অপেক্ষায়**.
-3. Match the TrxID and the amount against your bKash statement, then tap **Approve**.
-4. Pro turns on for that user within about 30 seconds, or right away when they open the app.
-
-To add another admin, run this in the SQL Editor: `insert into public.admins(email) values ('name@email.com');`
-
-## How backup works
-
-- Everything is saved on the phone first, so the app works with no internet and no account.
-- After a one-time sign-in, changes upload in the background. Changes made offline wait and upload when the internet returns.
-- On a new phone, sign in and all your expenses, categories, targets, colour and fonts come back.
-- If two phones change the same expense, the newest change wins, and the server enforces this.
-- Signing out removes the data from that phone. It stays in the backup.
-
-## Privacy: be honest with users
-
-Expenses are stored in your Supabase project without encryption. Users can't see each other's data, because row-level security blocks it. **As the project owner, you can see users' expenses in the Supabase dashboard.** Say so in a short privacy note. If you want this to change later, encryption tied to each user's password can be added without asking users for a PIN.
-
-## Free vs Pro (৳89 one-time; Pro free for the first 7 days)
-
-| Free | Pro |
-|---|---|
-| Unlimited expenses, back-dating, notes, quick notes | Unlimited targets (free: 3) |
-| Pie, month, year and compare charts | 6 more colours |
-| Backup and sync, search, calendar | Excel and PDF export |
-| 3 colours, dark/light, Bangla/English, 5+5 fonts | Recurring expenses (rent, bills) |
-| Badges, month card | Extra animations |
-
-The trial is counted from the day the app is first opened on a phone.
-
-**Changing the price:** update `PRO_PRICE` in `config.js`, and in the SQL Editor run:
+**দাম বদলানোর SQL** (৮৯-এর জায়গায় নতুন দাম বসাও):
 ```sql
-alter table public.payments drop constraint payments_amount_check, add constraint payments_amount_check check (amount = 99);
+alter table public.payments drop constraint if exists payments_amount_check;
+alter table public.payments add constraint payments_amount_check check (amount = 99);
 ```
 
-## Later
+### ⚠️ প্রতিবার GitHub-এ কোনো ফাইল বদলালে
+`sw.js` খোলো, দ্বিতীয় লাইনে `const V = 'tk-v2.2.0';`-এর শেষ সংখ্যা বাড়িয়ে দাও, যেমন `tk-v2.2.1`। না বাড়ালে ইউজারের ফোনে পুরানো ভার্সন থেকে যেতে পারে।
 
-| Feature | How |
+GitHub-এ একটা ফাইল বদলাতে: ফাইলটা খোলো → ✏️ (Edit) → বদলাও → **Commit changes**।
+
+---
+
+## সমস্যা হলে
+
+| সমস্যা | কারণ ও সমাধান |
 |---|---|
-| Official bKash or gateway checkout | Implement `startGateway()` in `payments.js`. Add a Supabase Edge Function that verifies the payment callback and sets `profiles.pro = true`. The app already reacts when that changes. |
-| Family / shared book | The tables are already built for it (`books`, `book_members`, `entries.by`). Add an invite function that inserts a member row; existing data doesn't move. |
+| ভেরিফাই ইমেইল আসছে না | **ধাপ B৪**-এর SMTP সেট হয়নি, বা App password ভুল। স্প্যাম ফোল্ডারও দেখো। Supabase → **Logs → Auth**-এ কারণ লেখা থাকে। |
+| ইমেইলের লিংকে চাপলে localhost খোলে | **ধাপ B৩**-এর Site URL আর Redirect URLs ঠিক করো |
+| অ্যাপে নতুন ভার্সন আসছে না | `sw.js`-এর ভার্সন বাড়িয়েছ কি না দেখো। তারপর ফোনে অ্যাপ পুরো বন্ধ করে খোলো। |
+| অ্যাডমিন পাতায় "এই অ্যাকাউন্টটি অ্যাডমিন না" | ইমেইলটা `admins` টেবিলে নেই, বা ইমেইল ভেরিফাই হয়নি। **ধাপ B৮**-এর SQL চালাও, ভেরিফাই করে আবার লগইন করো। |
+| শেয়ার্ড খাতায় যোগ দিতে গেলে "খাতাটা পূর্ণ" | মালিক ফ্রি প্ল্যানে, তাই খাতায় সর্বোচ্চ ৪ জন। মালিক Pro নিলে আরও যোগ দেওয়া যাবে। |
+| দ্বিতীয় শেয়ার্ড খাতা খুলতে গেলে Pro চায় | ফ্রি প্ল্যানে নিজে ১টা খাতা খোলা যায়। যোগ দেওয়া সবসময় ফ্রি। |
+| সাইন ইনের পর "নেট সমস্যা" দেখায় | `config.js`-এর URL বা key ভুল, বা Supabase প্রজেক্ট **Paused**। ফ্রি প্রজেক্ট এক সপ্তাহ ব্যবহার না হলে বন্ধ হয়ে যায়, ড্যাশবোর্ড থেকে **Restore** করো। |
+| মতামত পাঠানো যাচ্ছে না | এবারের `supabase.sql` চালানো হয়নি। **ধাপ A১** করো। |
 
-## Free-plan note
+---
 
-Supabase pauses a free project after about a week with no activity. Regular use keeps it awake. If it pauses, press **Restore** in the dashboard.
+## গোপনীয়তা
+
+- ইউজারের খরচ প্রথমে তার ফোনে থাকে। সাইন ইন করলে Supabase-এ ব্যাকআপ হয়।
+- ডেটাবেসের নিয়ম অনুযায়ী অ্যাপের ভেতর থেকে কেউ অন্যের খরচ দেখতে পারে না। শেয়ার্ড খাতার খরচ দেখে শুধু ওই খাতার সদস্যরা।
+- **তবে সৎভাবে বলি:** প্রজেক্টের মালিক হিসেবে তুমি Supabase ড্যাশবোর্ডের **Table Editor** থেকে সব টেবিল দেখতে পারো। অ্যাপের "প্রাইভেসি নোট"-এও এটা লেখা আছে।

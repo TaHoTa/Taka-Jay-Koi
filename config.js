@@ -15,10 +15,12 @@ export const BKASH_NUMBER = "01675291441";
 
 // 4) Pricing & limits
 export const PRO_PRICE = 89;        // ৳, one time. Must match supabase.sql (payments.amount check)
-export const TRIAL_DAYS = 15;       // counted from the day the app is first opened on the phone (also set in supabase.sql → trial_days)
-export const FREE_CATS = 20;   // categories allowed on the free plan (targets are unlimited & free)
+export const TRIAL_DAYS = 15;       // counted from the day the app is first opened on the phone (also in supabase.sql → trial_days)
+export const FREE_BOOKS = 1;        // shared books a free user can create (also in supabase.sql → free_books)
+export const FREE_MEMBERS = 4;      // people in a book whose owner is on the free plan (also in supabase.sql → free_members)
+export const FREE_CATS = 20;       // categories allowed on the free plan (targets are unlimited & free)
 
 // 5) Payment method. "manual-bkash" now; later swap to a gateway module (see payments.js).
 export const PAYMENT_METHOD = "manual-bkash";
 
-export const APP_VERSION = "2.1.0";
+export const APP_VERSION = "2.2.0";

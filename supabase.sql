@@ -194,19 +194,29 @@ create policy "read payments" on public.payments for select using (uid = auth.ui
 revoke update, delete on public.payments from anon, authenticated;
 
 -- ═══════════════════════════════════════════════════════════════════
---  Shared family book (v2.1)
---  • Only the creator needs Pro (or be inside the trial); joining is free.
---  • One shared book per person. Personal books stay separate.
+--  Shared books (v2.2)
+--  • Many shared books per person. Joining is always free.
+--  • Free plan (no Pro, trial over): can own 1 shared book, up to 4 people in it.
+--  • Each member decides in the app whether HIS OWN expenses there also count in his main book.
 -- ═══════════════════════════════════════════════════════════════════
 alter table public.books        add column if not exists name text check (length(name) <= 40);
 alter table public.books        add column if not exists code text;
 alter table public.books        add column if not exists meta jsonb;          -- shared categories & targets
 alter table public.book_members add column if not exists email text;
 alter table public.entries      add column if not exists who uuid;           -- who wrote this expense
+alter table public.entries      add column if not exists main boolean;       -- one-off override: count in the writer's main book?
 create unique index if not exists books_code_idx on public.books (code) where code is not null;
 
 -- Trial days on the server. Keep the same as TRIAL_DAYS in config.js.
 create or replace function public.trial_days() returns int language sql immutable as $$ select 15 $$;
+-- Free-plan limits. Keep the same as FREE_BOOKS / FREE_MEMBERS in config.js.
+create or replace function public.free_books() returns int language sql immutable as $$ select 1 $$;
+create or replace function public.free_members() returns int language sql immutable as $$ select 4 $$;
+-- Pro, or still inside the trial (counted from sign-up)
+create or replace function public.has_pro(p_user uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select pro or created_at > now() - make_interval(days => public.trial_days()) from public.profiles where id = p_user), false);
+$$;
 
 -- every shared book I'm in, with its members (the code is only shown to the owner)
 create or replace function public.my_books() returns jsonb
@@ -224,20 +234,19 @@ $$;
 
 create or replace function public.create_shared_book(p_name text, p_meta jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare v_id uuid; v_code text; v_ok boolean;
+declare v_id uuid; v_code text;
   A constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 begin
   if auth.uid() is null then raise exception 'not signed in'; end if;
-  select (pro or created_at > now() - make_interval(days => public.trial_days())) into v_ok from public.profiles where id = auth.uid();
-  if not coalesce(v_ok, false) then raise exception 'book/need-pro'; end if;
-  if exists (select 1 from public.book_members m join public.books b on b.id = m.book_id
-             where m.user_id = auth.uid() and b.kind = 'shared') then raise exception 'book/one-only'; end if;
+  if not public.has_pro(auth.uid())
+     and (select count(*) from public.books where owner = auth.uid() and kind = 'shared') >= public.free_books()
+  then raise exception 'book/need-pro'; end if;
   loop
     v_code := (select string_agg(substr(A, 1 + floor(random() * 32)::int, 1), '') from generate_series(1, 6));
     exit when not exists (select 1 from public.books where code = v_code);
   end loop;
   insert into public.books (owner, kind, name, code, meta)
-    values (auth.uid(), 'shared', left(coalesce(nullif(trim(p_name), ''), 'Family'), 40), v_code, p_meta)
+    values (auth.uid(), 'shared', left(coalesce(nullif(trim(p_name), ''), 'Shared book'), 40), v_code, p_meta)
     returning id into v_id;
   insert into public.book_members (book_id, user_id, role, email)
     values (v_id, auth.uid(), 'owner', (select email from auth.users where id = auth.uid()));
@@ -246,14 +255,15 @@ end $$;
 
 create or replace function public.join_book(p_code text) returns uuid
 language plpgsql security definer set search_path = public as $$
-declare v_id uuid;
+declare v_id uuid; v_owner uuid;
 begin
   if auth.uid() is null then raise exception 'not signed in'; end if;
-  select id into v_id from public.books where kind = 'shared' and code = upper(trim(p_code));
+  select id, owner into v_id, v_owner from public.books where kind = 'shared' and code = upper(trim(p_code));
   if v_id is null then raise exception 'book/not-found'; end if;
   if public.is_member(v_id) then return v_id; end if;
-  if exists (select 1 from public.book_members m join public.books b on b.id = m.book_id
-             where m.user_id = auth.uid() and b.kind = 'shared') then raise exception 'book/one-only'; end if;
+  -- a free owner's book holds up to free_members() people
+  if not public.has_pro(v_owner) and (select count(*) from public.book_members where book_id = v_id) >= public.free_members()
+  then raise exception 'book/full'; end if;
   insert into public.book_members (book_id, user_id, role, email)
     values (v_id, auth.uid(), 'member', (select email from auth.users where id = auth.uid()));
   return v_id;
@@ -297,7 +307,55 @@ revoke execute on function public.my_books(), public.create_shared_book(text, js
   public.put_book_meta(uuid, jsonb), public.remove_member(uuid, uuid), public.leave_book(uuid), public.delete_book(uuid) from public, anon;
 grant execute on function public.my_books(), public.create_shared_book(text, jsonb), public.join_book(text),
   public.put_book_meta(uuid, jsonb), public.remove_member(uuid, uuid), public.leave_book(uuid), public.delete_book(uuid),
-  public.trial_days() to authenticated;
+  public.trial_days(), public.free_books(), public.free_members() to authenticated;
+revoke execute on function public.has_pro(uuid) from public, anon, authenticated;
+
+-- ═══════════════════════════════════════════════════════════════════
+--  Feedback (v2.2): anyone can send, even without signing in.
+--  Only admins can read, mark as seen, or delete.
+-- ═══════════════════════════════════════════════════════════════════
+create table if not exists public.feedback (
+  id          uuid primary key default gen_random_uuid(),
+  created_at  timestamptz not null default now(),
+  kind        text not null check (kind in ('bug', 'idea', 'note')),
+  message     text not null check (length(message) between 1 and 1000),
+  contact     text check (length(contact) <= 80),
+  app_version text check (length(app_version) <= 20),
+  device      text check (length(device) <= 80),
+  lang        text check (length(lang) <= 5),
+  user_id     uuid,
+  email       text,
+  seen        boolean not null default false
+);
+alter table public.feedback enable row level security;
+
+-- the server fills who sent it (nobody can fake someone else's email), and stops floods
+create or replace function public.feedback_stamp() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.user_id := auth.uid();
+  new.email := (select email from auth.users where id = auth.uid());
+  new.seen := false; new.created_at := now();
+  if (select count(*) from public.feedback where created_at > now() - interval '1 hour') >= 300 then
+    raise exception 'feedback/busy';
+  end if;
+  return new;
+end $$;
+drop trigger if exists feedback_stamp on public.feedback;
+create trigger feedback_stamp before insert on public.feedback for each row execute function public.feedback_stamp();
+
+drop policy if exists "fb send" on public.feedback;
+create policy "fb send" on public.feedback for insert to anon, authenticated with check (true);
+drop policy if exists "fb admin read" on public.feedback;
+create policy "fb admin read" on public.feedback for select to authenticated using (public.is_admin());
+drop policy if exists "fb admin update" on public.feedback;
+create policy "fb admin update" on public.feedback for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists "fb admin delete" on public.feedback;
+create policy "fb admin delete" on public.feedback for delete to authenticated using (public.is_admin());
+grant insert on public.feedback to anon, authenticated;
+grant select, update, delete on public.feedback to authenticated;
+revoke update on public.feedback from authenticated;
+grant update (seen) on public.feedback to authenticated;
 
 -- ── Your admin email ────────────────────────────────────────────────
 insert into public.admins (email) values ('tazammul.h.t@gmail.com')   -- ⚠️ CHANGE ME

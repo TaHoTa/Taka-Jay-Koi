@@ -59,10 +59,54 @@ const sum = a => a.reduce((s, e) => s + e.amt, 0);
 const inRange = (a, b, exBig = false) => all().filter(e => e.date >= a && e.date <= b && !(exBig && e.big));
 const inPeriod = (pk, exBig = false) => { const [a, b] = periodRange(pk); return inRange(a, b, exBig); };
 const byCat = arr => { const m = new Map(); arr.forEach(e => m.set(e.cat, (m.get(e.cat) || 0) + e.amt)); return m; };
-const cats = () => S.meta?.cats || S.settings.cats;
+// S.ctxCats: while adding to another book, the category grid shows that book's categories
+const cats = () => S.ctxCats || S.meta?.cats || S.settings.cats;
 const tgts = () => (S.meta ? (S.meta.targets ||= []) : S.settings.targets);
 const setTgts = v => { if (S.meta) S.meta.targets = v; else S.settings.targets = v; };
-const memberName = uid => { if (uid && uid === S.user?.uid) return t('me'); const m = S.meta?.members?.find(x => x.uid === uid); return m ? m.email.split('@')[0] : '—'; };
+const memberName = (uid, id = S.bookId) => { if (uid && uid === S.user?.uid) return t('me'); const m = bookMembers(id).find(x => x.uid === uid); return m ? m.email.split('@')[0] : '—'; };
+
+/* ───────── main book + shared books ─────────
+   • মূল খাতা ('me'): every expense goes here by default.
+   • শেয়ার্ড খাতা: many people write in it. Each member chooses whether HIS OWN expenses there
+     also count in his main book (linked). Other people's expenses never come to my main book.
+   • An expense is stored once (in one book); the main book just shows my linked ones too. */
+const ME = () => S.user?.uid;
+const bookMeta = id => (id === S.bookId && S.meta) ? S.meta : safe(localStorage.getItem(bkeys(id).meta), null);
+const bookData = id => id === S.bookId ? S.data : (safe(localStorage.getItem(bkeys(id).data), null) || { entries: {}, deleted: {} });
+const bookList = id => Object.values(bookData(id).entries || {});
+const bookMembers = id => (S.books || []).find(b => b.id === id)?.members || bookMeta(id)?.members || [];
+const bookName = id => id === 'me' ? t('myBook') : (S.settings.bookNames?.[id] || (S.books || []).find(b => b.id === id)?.name || bookMeta(id)?.name || t('sharedBook'));
+const bookIcon = id => id === 'me' ? '👤' : '📒';
+const linked = id => S.settings.bookLink?.[id] !== false;               // my choice for this book (default: yes)
+const inMain = (e, id) => (!e.by || e.by === ME()) && (e.main ?? linked(id));   // e.main = a one-off override
+const doneBooks = () => S.settings.doneBooks || [];
+const liveBooks = () => (S.books || []).filter(b => !doneBooks().includes(b.id));
+const usedAt = () => safe(localStorage.getItem('tk_book_used'), {});
+// what the screen lists: the open book; for the main book also my linked expenses from shared books
+function rebuildEntries() {
+  S.entries = new Map(Object.entries(S.data.entries));
+  if (S.bookId !== 'me' || !S.user) return;
+  let newCats = false;
+  (S.books || []).forEach(b => {
+    const m = bookMeta(b.id);
+    bookList(b.id).forEach(e => {
+      if (!inMain(e, b.id)) return;
+      const k = b.id + '|' + e.id;
+      S.entries.set(k, { ...e, id: k, _id: e.id, _book: b.id });
+      // a category first used in a shared book joins my own list
+      if (!S.settings.cats.some(c => c.id === e.cat)) { const c = m?.cats?.find(x => x.id === e.cat); if (c) { S.settings.cats.push({ ...c }); newCats = true; } }
+    });
+  });
+  if (newCats) { S.settings.updatedAt = Date.now(); localStorage.setItem(LK.settings, JSON.stringify(S.settings)); localStorage.setItem(LK.sdirty, '1'); }
+}
+// main-book total for a period, wherever I am
+function mainTotal(pk) {
+  const [a, b] = periodRange(pk), inP = e => e.date >= a && e.date <= b;
+  let v = sum(bookList('me').filter(inP));
+  (S.books || []).forEach(x => { v += sum(bookList(x.id).filter(e => inP(e) && inMain(e, x.id))); });
+  return v;
+}
+const defaultBookName = () => { const n = (S.books || []).filter(b => b.owner === ME()).length; return t('sharedBook') + (n ? ' ' + dg(n + 1) : ''); };
 const visCats = () => cats().filter(c => !c.hidden);
 // free plan: up to FREE_CATS categories (hidden ones count too); more needs Pro
 const catLimitHit = () => !isPro() && cats().length >= C.FREE_CATS;
@@ -109,15 +153,16 @@ function saveMeta() { if (!S.meta) return; S.meta.updatedAt = Date.now(); const 
 // switch between my own book and a shared family book
 function switchBook(id, quiet = false) {
   if (S.bookId) flushPersist();
+  localStorage.setItem('tk_active_book', id);
+  if (id !== 'me') { const u = usedAt(); u[id] = Date.now(); localStorage.setItem('tk_book_used', JSON.stringify(u)); }
   const k = bkeys(id);
   const d = safe(localStorage.getItem(k.data), null);
   S.bookId = id;
   S.data = d && d.entries ? d : { entries: {}, deleted: {} }; S.data.deleted ||= {};
   S.dirty = new Set(safe(localStorage.getItem(k.dirty), []));
   S.meta = id === 'me' ? null : (safe(localStorage.getItem(k.meta), null) || { id, name: (S.books || []).find(b => b.id === id)?.name || t('sharedBook'), cats: S.settings.cats.map(c => ({ ...c })), targets: [], members: [] });
-  S.entries = new Map(Object.entries(S.data.entries));
-  localStorage.setItem('tk_active_book', id);
-  if (!quiet) { closeSheet(); render(); sync(); toast(id === 'me' ? t('myBook') : '📒 ' + S.meta.name); }
+  rebuildEntries();
+  if (!quiet) { closeSheet(); render(); sync(); toast(bookIcon(id) + ' ' + bookName(id)); }
 }
 function saveSettings() {
   if (S.meta) saveMeta();
@@ -158,6 +203,7 @@ function putEntry(id, rec) {
   persist(); scheduleRender(); scheduleSync();
 }
 function delEntry(id) {
+  if (id.includes('|')) { const [b, x] = id.split('|'); return removeStored(b, x); }   // my linked expense from a shared book
   const e = S.entries.get(id);
   if (e?.rec) { const r = S.settings.recurring.find(x => x.id === e.rec); if (r) { r.skip = [...new Set([...(r.skip || []), e.date.slice(0, 7).replace('-', '')])]; saveSettings(); } }
   delete S.data.entries[id]; S.data.deleted[id] = Date.now();
@@ -172,6 +218,8 @@ async function sync() {
   if (!S.user || S.syncing || !navigator.onLine) return;
   S.syncing = true; refreshSyncBadge();
   try {
+    let changed = false;
+    {
     // 1) push local changes
     const ids = [...S.dirty];
     if (ids.length) {
@@ -181,7 +229,6 @@ async function sync() {
     }
     // 2) pull everything, newest wins
     const remote = S.meta ? await store.pullBook(S.bookId, { full: !S.entries.size }) : await store.pull({ full: S.preferRemote || !S.entries.size });
-    let changed = false;
     for (const r of remote) {
       const local = S.data.entries[r.id], lts = local?.updatedAt || S.data.deleted[r.id] || 0;
       if ((r.updatedAt || 0) > lts && !S.dirty.has(r.id)) {
@@ -190,11 +237,12 @@ async function sync() {
         changed = true;
       }
     }
-    if (changed) { S.entries = new Map(Object.entries(S.data.entries)); persist(); }
+    if (changed) { rebuildEntries(); persist(); }
+    }
     // 3) settings
     const rs = await store.getSettings();
     if (rs && (S.preferRemote || rs.updatedAt > (S.settings.updatedAt || 0))) {
-      const keepCats = S.settings.cats.filter(c => !rs.data.cats?.some(x => x.id === c.id) && (!S.meta && all().some(e => e.cat === c.id)));
+      const keepCats = S.settings.cats.filter(c => !rs.data.cats?.some(x => x.id === c.id) && bookList('me').some(e => e.cat === c.id));
       S.settings = rs.data; S.settings.cats = [...(rs.data.cats || []), ...keepCats];
       S.settings.updatedAt = rs.updatedAt; P = S.settings.prefs;
       localStorage.setItem(LK.settings, JSON.stringify(S.settings)); localStorage.removeItem(LK.sdirty);
@@ -205,22 +253,89 @@ async function sync() {
     }
     // 4) shared book: members, name, its categories & targets
     if (S.meta) {
-      const info = await store.bookInfo(S.bookId);
-      if (!info) { const old = S.bookId; dropBookLocal(old); switchBook('me', true); toast(t('removedFromBook'), { type: 'warn' }); changed = true; }
-      else {
-        const k = bkeys(S.bookId);
-        Object.assign(S.meta, { name: info.name, owner: info.owner, code: info.code, members: info.members });
-        if (localStorage.getItem(k.mdirty) && (S.meta.updatedAt || 0) >= (info.meta?.updatedAt || 0)) { await store.putBookMeta(S.bookId, { cats: S.meta.cats, targets: S.meta.targets, updatedAt: S.meta.updatedAt }); localStorage.removeItem(k.mdirty); }
-        else if (info.meta && (info.meta.updatedAt || 0) > (S.meta.updatedAt || 0)) { S.meta.cats = info.meta.cats; S.meta.targets = info.meta.targets || []; S.meta.updatedAt = info.meta.updatedAt; changed = true; }
-        localStorage.setItem(k.meta, JSON.stringify(S.meta));
-      }
+      const r = await syncMeta(S.bookId, S.meta);
+      if (!r) { const old = S.bookId; dropBookLocal(old); switchBook('me', true); toast(t('removedFromBook'), { type: 'warn' }); changed = true; }
+      else changed = r.changed || changed;
     }
     if (S.user) { try { S.books = await store.myBooks(); localStorage.setItem('tk_books', JSON.stringify(S.books)); } catch { } }
+    // 5) every other book in the background, so "সব মিলিয়ে" and the book list stay fresh
+    for (const id of ['me', ...(S.books || []).map(b => b.id)]) {
+      if (id === S.bookId) continue;
+      try { changed = (await syncStored(id)) || changed; } catch (e) { console.warn('book sync later', id, e); }
+    }
+    if (changed) rebuildEntries();
     S.preferRemote = false;
     S.lastSync = Date.now();
     if (changed) { runRecurring(); scheduleRender(); }
   } catch (e) { console.warn('sync later', e); }
   finally { S.syncing = false; refreshSyncBadge(); }
+}
+// shared categories, targets, type, % shares — newest version wins
+const metaOut = m => ({ cats: m.cats, targets: m.targets || [], max: m.max || 0, updatedAt: m.updatedAt || 0 });
+const metaIn = (m, x) => Object.assign(m, { cats: x.cats || m.cats, targets: x.targets || [], max: x.max || 0, updatedAt: x.updatedAt || 0 });
+async function syncMeta(id, m) {
+  const info = await store.bookInfo(id); if (!info) return null;
+  const k = bkeys(id); let changed = false;
+  Object.assign(m, { id, name: info.name, owner: info.owner, code: info.code, members: info.members });
+  if (m.owner === ME()) {   // free owner: up to FREE_MEMBERS people; Pro/trial: no limit
+    const want = proState().s === 'free' ? C.FREE_MEMBERS : 0;
+    if ((m.max || 0) !== want) { m.max = want; m.updatedAt = Date.now(); localStorage.setItem(k.mdirty, '1'); }
+  }
+  if (localStorage.getItem(k.mdirty) && (m.updatedAt || 0) >= (info.meta?.updatedAt || 0)) { await store.putBookMeta(id, metaOut(m)); localStorage.removeItem(k.mdirty); }
+  else if (info.meta && (info.meta.updatedAt || 0) > (m.updatedAt || 0)) { metaIn(m, info.meta); changed = true; }
+  localStorage.setItem(k.meta, JSON.stringify(m));
+  return { changed };
+}
+// sync a book that is not on screen, straight from this phone's storage
+async function syncStored(id) {
+  const k = bkeys(id); let changed = false;
+  if (id !== 'me') {
+    const had = localStorage.getItem(k.meta), m = safe(had, null) || { id, cats: S.settings.cats.map(c => ({ ...c })), targets: [], updatedAt: 0 };
+    const r = await syncMeta(id, m);
+    if (!r) { dropBookLocal(id); return true; }
+    changed = r.changed || !had;
+  }
+  const d = safe(localStorage.getItem(k.data), null) || { entries: {}, deleted: {} }; d.deleted ||= {};
+  const dirty = safe(localStorage.getItem(k.dirty), []);
+  if (dirty.length) {
+    const recs = dirty.map(x => d.entries[x] || { id: x, deleted: true, updatedAt: d.deleted[x] || Date.now() });
+    if (id === 'me') await store.push(recs); else await store.pushBook(id, recs);
+    localStorage.setItem(k.dirty, '[]');
+  }
+  const empty = !Object.keys(d.entries).length;
+  const remote = id === 'me' ? await store.pull({ full: empty }) : await store.pullBook(id, { full: empty });
+  let got = false;
+  for (const r of remote) {
+    const lts = d.entries[r.id]?.updatedAt || d.deleted[r.id] || 0;
+    if ((r.updatedAt || 0) > lts) { if (r.deleted) { delete d.entries[r.id]; d.deleted[r.id] = r.updatedAt; } else { d.entries[r.id] = r; delete d.deleted[r.id]; } got = true; }
+  }
+  if (got) localStorage.setItem(k.data, JSON.stringify(d));
+  return changed || got;
+}
+// write / delete an expense in a book that is not on screen
+function putStored(id, rec) {
+  if (id === S.bookId) { const { id: x, ...r } = rec; return putEntry(x, r); }
+  const k = bkeys(id), d = bookData(id), dirty = safe(localStorage.getItem(k.dirty), []);
+  d.entries[rec.id] = { ...rec, updatedAt: Date.now() }; d.deleted ||= {}; delete d.deleted[rec.id];
+  localStorage.setItem(k.data, JSON.stringify(d)); localStorage.setItem(k.dirty, JSON.stringify([...new Set([...dirty, rec.id])]));
+  rebuildEntries(); scheduleRender(); scheduleSync();
+}
+function removeStored(id, eid) {
+  if (id === S.bookId) return delEntry(eid);
+  const k = bkeys(id), d = bookData(id), dirty = safe(localStorage.getItem(k.dirty), []);
+  delete d.entries[eid]; (d.deleted ||= {})[eid] = Date.now();
+  localStorage.setItem(k.data, JSON.stringify(d)); localStorage.setItem(k.dirty, JSON.stringify([...new Set([...dirty, eid])]));
+  rebuildEntries(); scheduleRender(); scheduleSync();
+}
+// leaving a linked book: my own expenses stay in my main book
+function keepMine(id) {
+  if (!linked(id) && !bookList(id).some(e => e.main === true)) return;
+  bookList(id).filter(e => inMain(e, id)).forEach(e => { const { by, main, _id, _book, ...r } = e; putStored('me', { ...r, id: newId() }); });
+}
+function editMeta(id, fn) {
+  if (id === S.bookId && S.meta) { fn(S.meta); saveMeta(); scheduleSync(); return true; }
+  const k = bkeys(id), m = safe(localStorage.getItem(k.meta), null); if (!m) { toast(t('netError'), { type: 'warn' }); return false; }
+  fn(m); m.updatedAt = Date.now(); localStorage.setItem(k.meta, JSON.stringify(m)); localStorage.setItem(k.mdirty, '1'); scheduleSync(); return true;
 }
 function dropBookLocal(id) { const k = bkeys(id); [k.data, k.dirty, k.meta, k.mdirty].forEach(x => localStorage.removeItem(x)); S.books = (S.books || []).filter(b => b.id !== id); localStorage.setItem('tk_books', JSON.stringify(S.books)); }
 function refreshSyncBadge() { const b = $('#syncState'); if (b) b.innerHTML = syncLabel(); }
@@ -286,6 +401,7 @@ const buzz = (ms = 10) => { try { navigator.vibrate?.(ms); } catch { } };
 const shake = sel => { const el = $(sel); if (!el) return; el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); };
 
 function openSheet(html, name, cls = '') {
+  if (S.sheet === 'add' && name !== 'add') clearCatCtx();
   const L = $('#sheet-layer');
   L.innerHTML = `<div class="scrim" data-a="closeSheet"></div><div class="sheet ${cls}" data-sheet="${name}"><div class="grab" data-a="closeSheet"></div><div class="sheet-body">${html}</div></div>`;
   requestAnimationFrame(() => L.classList.add('on'));
@@ -295,6 +411,7 @@ function openSheet(html, name, cls = '') {
 function refreshSheet(html) { const b = $('.sheet-body'); if (b) b.innerHTML = html; }
 function closeSheet(fromPop) {
   if (!S.sheet) return;
+  if (S.sheet === 'add') clearCatCtx();
   const L = $('#sheet-layer'); L.classList.remove('on'); S.sheet = null;
   setTimeout(() => { if (!S.sheet) L.innerHTML = ''; }, 260);
   if (!fromPop && history.state?.sheet) history.back();
@@ -313,7 +430,7 @@ function askConfirm(msg, okText, danger = true) {
 /* ───────── boot ───────── */
 async function boot() {
   loadLocal(); applyPrefs();
-  S.bookId = 'me'; S.meta = null; S.books = safe(localStorage.getItem('tk_books'), []);
+  S.bookId = 'me'; S.meta = null; S.books = safe(localStorage.getItem('tk_books'), []); S.user = null;
   const ab = localStorage.getItem('tk_active_book');
   if (ab && ab !== 'me' && S.books.some(b => b.id === ab)) switchBook(ab, true);
   S.period = periodOf(todayStr()); S.year = +S.period.slice(0, 4);
@@ -336,7 +453,8 @@ async function boot() {
     if (lc && S.bgAt && Date.now() - S.bgAt >= lc.after * 1000) showLock();
     sync(); scheduleRender();
   });
-  addEventListener('online', () => sync());
+  addEventListener('online', () => { sync(); flushFeedback(); });
+  flushFeedback();
 }
 
 function onAuth(u) {
@@ -349,7 +467,7 @@ function onAuth(u) {
       enforceFree(); scheduleRender(); if (S.sheet === 'pay') openPay();
     }));
     S.unsub.push(store.listenMyPayments(ps => { S.payments = ps; if (S.sheet === 'pay') openPay(); scheduleRender(); }));
-    sync();
+    rebuildEntries(); sync();
   }
   enforceFree(); scheduleRender();
 }
@@ -383,7 +501,8 @@ function periodNav() {
 const catIcon = (c, sm = '') => `<span class="eic ${sm}" style="--c:${c.color}">${c.emoji}</span>`;
 function entryRow(e, withDate = false) {
   const c = cat(e.cat), title = e.note || catName(c);
-  const sub = [withDate ? dShort(e.date) : '', e.note ? esc(catName(c)) : '', S.meta && e.by ? `👤 ${esc(memberName(e.by))}` : ''].filter(Boolean).join(' · ');
+  const from = e._book ? `<span class="bk-badge">📒 ${esc(bookName(e._book))}</span>` : '';
+  const sub = [withDate ? dShort(e.date) : '', e.note ? esc(catName(c)) : '', S.meta && e.by ? `👤 ${esc(memberName(e.by))}` : '', from].filter(Boolean).join(' · ');
   const tags = (e.rec ? `<span class="tg">${t('tagRec')}</span>` : '');
   return `<button class="erow" data-a="edit" data-id="${e.id}">${catIcon(c)}
     <span class="etx"><b>${esc(title)}</b>${sub || tags ? `<small>${sub}${tags}</small>` : ''}</span>
@@ -407,10 +526,14 @@ function targetInfo(catId, pk) {
 /* ───────── HOME ───────── */
 function vHome() {
   const pk = S.period, es = inPeriod(pk), total = sum(es), td = todayStr(), ps = proState();
+  // big number = my main book (with my linked shared expenses); in a shared book its own total sits under it
+  const multi = !!(S.user && S.books?.length), myTot = S.meta ? mainTotal(pk) : total;
   let h = `<header class="top home-top"><div class="app-tag">${t('appName')}</div>${periodNav()}</header>
   <div class="content">
     ${bookChip()}
-    <section class="summary">${P.hideBtn && isPro() ? `<button class="eye" data-a="toggleHide" aria-label="hide">${S.hidden ? I.eyeOff : I.eye}</button>` : ''}<small>${t('spentThisPeriod')}</small><div class="big-amt ${S.hidden ? 'masked' : ''}" id="bigAmt">${S.hidden ? '•••••' : fmt(total)}</div><small class="unit">${t('taka')}</small></section>`;
+    <section class="summary">${P.hideBtn && isPro() ? `<button class="eye" data-a="toggleHide" aria-label="hide">${S.hidden ? I.eyeOff : I.eye}</button>` : ''}<small>${t(S.meta ? 'mainTotalPeriod' : 'spentThisPeriod')}</small><div class="big-amt ${S.hidden ? 'masked' : ''}" id="bigAmt">${S.hidden ? '•••••' : fmt(Math.round(myTot))}</div><small class="unit">${t('taka')}</small>
+    ${multi ? curBookLine(es, total) : ''}</section>
+    ${multi && !S.meta && S.showParts ? mainParts(es) : ''}`;
 
   if (ps.s === 'trial' && ps.left <= 2) h += `<button class="note-card warn" data-a="pay">${I.crown}<span>${t('trialEnding', { d: dg(ps.left) })}</span>${I.chev}</button>`;
   if (S.payments.some(p => p.status === 'pending')) h += `<div class="note-card">⏳ <span>${t('payPendingShort')}</span></div>`;
@@ -418,7 +541,7 @@ function vHome() {
   const miss = localStorage.getItem('tk_nudge_x') === td ? [] : missedDays();
   if (miss.length) h += `<div class="card nudge"><div class="row between"><b>${t('missedTitle')}</b><button class="x" data-a="nudgeX" aria-label="close">${I.x}</button></div><div class="chips">${miss.map(d => `<button class="chip" data-a="add" data-date="${d}">${dShort(d)}</button>`).join('')}</div></div>`;
 
-  if (!es.length) return h + `<div class="empty"><div class="empty-ic">🪙</div><b>${t('emptyTitle')}</b><p>${t('emptyPeriod')}</p><button class="btn primary" data-a="add">${I.plus} ${t('addFirst')}</button></div></div>`;
+  if (!es.length) return h + `<div class="empty"><div class="empty-ic">🪙</div><b>${t('emptyTitle')}</b><p>${t('emptyPeriod')}</p><button class="btn primary" data-a="add">${I.plus} ${t('addFirst')}</button><button class="btn plain" data-a="tutorial">${I.book} ${t('tutorialShort')}</button></div></div>`;
   const groups = new Map();
   sortEntries(es).forEach(e => { if (!groups.has(e.date)) groups.set(e.date, []); groups.get(e.date).push(e); });
   for (const [d, arr] of groups) h += `<div class="dhead"><span>${dRel(d)}</span><span>${fmt(sum(arr))}</span></div><div class="card list">${arr.map(e => entryRow(e)).join('')}</div>`;
@@ -429,7 +552,7 @@ function vHome() {
 function vCharts() {
   const tabs = ['cat', 'month', 'year', 'compare', 'insights'];
   let h = `<header class="top">${S.chartTab === 'year' ? `<div class="pnav"><button class="ib" data-a="yshift" data-v="-1">${I.left}</button><div class="pt"><b>${dg(S.year)}</b></div><button class="ib" data-a="yshift" data-v="1">${I.right}</button></div>` : periodNav()}</header>
-  <div class="content"><div class="seg">${tabs.map(x => `<button class="${S.chartTab === x ? 'on' : ''}" data-a="ctab" data-v="${x}">${t('ct_' + x)}${x === 'insights' && proState().s === 'trial' ? ' 👑' : ''}</button>`).join('')}</div>`;
+  <div class="content">${bookChip(true)}<div class="seg">${tabs.map(x => `<button class="${S.chartTab === x ? 'on' : ''}" data-a="ctab" data-v="${x}">${t('ct_' + x)}${x === 'insights' && proState().s === 'trial' ? ' 👑' : ''}</button>`).join('')}</div>`;
   h += ({ month: cMonth, year: cYear, cat: cCat, compare: cCompare, insights: cInsights })[S.chartTab]();
   h += `<button class="btn soft wide" data-a="monthCard">${I.share} ${t('monthCard')}</button>`;
   return h + `</div>`;
@@ -539,7 +662,7 @@ function vMe() {
 
   h += `<div class="sec-h"><h3>${t('mySetup')}</h3></div><div class="card list">
     ${meRow(I.search, t('searchExp'), '', 'search')}
-    ${meRow(I.users, t('sharedBook'), S.books?.[0] ? esc(S.books[0].name) : proTag(), 'shared')}
+    ${meRow(I.users, t('sharedBooks'), S.books?.length ? t('nBooks', { n: dg(S.books.length) }) : '', 'shared')}
     ${meRow(I.target, t('targets'), dg(tgts().length), 'targets')}
     ${meRow(I.tag, t('categories'), proState().s === 'pro' ? dg(visCats().length) : dg(cats().length) + '/' + dg(C.FREE_CATS), 'cats')}
     ${meRow(I.repeat, t('recurring'), proTag() + (isPro() ? dg(S.settings.recurring.length) : ''), 'recurring')}
@@ -561,7 +684,9 @@ function vMe() {
     ${lockCfg() ? `<div class="lrow"><span class="grow small">${t('lockAfter')}</span><div class="seg mini">${[0, 60, 300].map(v => `<button class="${lockCfg().after === v ? 'on' : ''}" data-a="lockAfter" data-v="${v}">${t('la_' + v)}</button>`).join('')}</div></div>` : ''}
   </div>
   <div class="sec-h"><h3>${t('aboutApp')}</h3></div><div class="card list">
+    ${meRow(I.book, t('tutorial'), '', 'tutorial')}
     ${meRow(I.shield, t('privacy'), '', 'privacy')}
+    ${meRow(I.mail, t('fb'), '', 'feedback')}
     ${meRow(I.user, t('aboutDev'), esc(DEVELOPER.name), 'aboutDev')}
   </div>
   ${shareCard()}
@@ -642,8 +767,29 @@ function topCats(n = 7) {
 }
 function openAdd({ id = null, date = null, cat: c = null } = {}) {
   const e = id ? S.entries.get(id) : null;
-  A = { id: e?.id || null, amt: e ? String(e.amt) : '', cat: e?.cat || c || null, note: e?.note || '', date: e?.date || date || todayStr(), big: !!e?.big, rec: e?.rec || null, created: e?.created || null, more: false };
+  const from = e?._book || (S.meta ? S.bookId : null);                     // the book the expense lives in (null = main)
+  A = { id: e?._id || e?.id || null, amt: e ? String(e.amt) : '', cat: e?.cat || c || null, note: e?.note || '', date: e?.date || date || todayStr(), big: !!e?.big, rec: e?.rec || null, created: e?.created || null, more: false,
+    from, book: from, main: from ? (e ? inMain({ ...e, by: ME() }, from) : linked(from)) : true, by: e?.by };
+  setCatCtx(A.book);
   openSheet(addHTML(), 'add', 'add-sheet'); wireAdd();
+}
+// the category grid follows the chosen book
+function setCatCtx(book) {
+  const want = book || 'me';
+  S.ctxBook = null; S.ctxMeta = null; S.ctxCats = null;
+  if (want === S.bookId) return;
+  if (want === 'me') { S.ctxCats = S.settings.cats; return; }
+  S.ctxMeta = bookMeta(want); if (S.ctxMeta) { S.ctxBook = want; S.ctxCats = S.ctxMeta.cats; }
+}
+function clearCatCtx() {
+  if (S.ctxBook && S.ctxMeta?._dirty) { delete S.ctxMeta._dirty; const id = S.ctxBook; editMeta(id, m => { m.cats = S.ctxMeta.cats; }); }
+  S.ctxBook = null; S.ctxMeta = null; S.ctxCats = null;
+}
+function bookChips() {
+  if (!S.user || !liveBooks().length) return '';
+  return `<div class="chips books">
+    <button class="chip ${A.main ? 'on' : ''} ${A.book ? '' : 'fixed'}" data-a="aMain">${A.main ? I.check : ''}${t('myBook')}</button>
+    ${liveBooks().map(b => `<button class="chip ${A.book === b.id ? 'on' : ''}" data-a="aBook" data-v="${b.id}">📒 ${esc(bookName(b.id))}</button>`).join('')}</div>`;
 }
 function catTiles() {
   const vis = visCats();
@@ -659,12 +805,12 @@ function addHTML() {
   const td = todayStr(), yd = addDays(td, -1), other = A.date !== td && A.date !== yd;
   return `<div class="add ${A.id ? 'editing' : ''}">
     ${A.id ? `<div class="edit-banner">${I.edit}<span>${t('editingOld')}</span></div>` : ''}
-    ${S.meta ? `<div class="book-line">📒 ${esc(S.meta.name)}</div>` : ''}
     <div class="add-head">
       <div class="chips dates"><button class="chip ${A.date === td ? 'on' : ''}" data-a="adate" data-v="${td}">${t('today')}</button><button class="chip ${A.date === yd ? 'on' : ''}" data-a="adate" data-v="${yd}">${t('yesterday')}</button>
         <button class="chip ${other ? 'on' : ''}" data-a="pickDate">${I.cal}<span>${other ? dShort(A.date) : t('pickDate')}</span></button></div>
       <button class="ib" data-a="closeSheet" aria-label="close">${I.x}</button>
     </div>
+    ${bookChips()}
     <div class="amt-box"><small>${t('howMuch')}</small><div class="amt-disp" id="amt">${amtDisplay()}</div></div>
     <div class="catgrid ${A.more ? 'open' : ''}" id="catgrid">${catTiles()}</div>
     <div class="note-row"><input id="noteIn" placeholder="${t('notePh')}" value="${esc(A.note)}" maxlength="60" autocomplete="off" enterkeyhint="done"></div>
@@ -701,13 +847,22 @@ function saveAdd() {
   const amt = Math.round(evalAmt(A.amt) * 100) / 100;
   if (!(amt > 0)) { shake('#amt'); toast(t('enterAmount'), { type: 'warn' }); return; }
   if (!A.cat) { shake('#catgrid'); toast(t('pickCat'), { type: 'warn' }); return; }
-  const isNew = !A.id, id = A.id || newId();
+  const isNew = !A.id, to = A.book || 'me', moved = !isNew && to !== (A.from || 'me'), id = isNew || moved ? newId() : A.id;
   const rec = { amt, cat: A.cat, note: (A.note || '').trim(), date: A.date, rec: A.rec || null, created: A.created || Date.now() };
+  if (A.book) { rec.by = moved || isNew ? ME() : (A.by || ME()); if (A.main !== linked(A.book)) rec.main = A.main; }
+  // the category goes with the expense: into the target book's list, and into mine if it shows in my main book
+  const c = cats().find(x => x.id === A.cat);
+  if (c && (to === 'me' || (rec.main ?? linked(to))) && !S.settings.cats.some(x => x.id === c.id)) { S.settings.cats.push({ ...c }); saveSettings(); }
+  if (c && A.book && !(bookMeta(A.book)?.cats || []).some(x => x.id === c.id)) editMeta(A.book, m => m.cats.push({ ...c }));
+  clearCatCtx();
   const before = targetInfo(rec.cat, periodOf(rec.date)), sx = S.px, sy = S.py;
   closeSheet();
   if (periodOf(rec.date) !== S.period && S.view === 'home') S.period = periodOf(rec.date);
-  putEntry(id, rec);
+  if (moved) removeStored(A.from || 'me', A.id);
+  if (to === S.bookId) putEntry(id, rec); else putStored(to, { id, ...rec });
+  const gone = to !== S.bookId && !(S.bookId === 'me' && (rec.main ?? linked(to)));
   if (isNew) { S.px = sx; S.py = sy; celebrate(rec, before); } else toast(t('updated'));
+  if (gone) setTimeout(() => toast(t('savedTo', { b: bookName(to) })), 900);
 }
 
 /* app-styled date picker (replaces the phone's default one) */
@@ -800,6 +955,7 @@ function openCatEditor(id = null, onDone = null) {
         const nc = { id: 'c' + Date.now().toString(36), bn: p ? p.bn : name, en: p ? p.en : name, emoji, color: CAT_COLORS.find(x => !usedC.has(x)) || CAT_COLORS[cats().length % CAT_COLORS.length] };
         cats().push(nc); d._newId = nc.id;
       }
+      if (S.ctxMeta) S.ctxMeta._dirty = true;
       saveSettings(); d.remove(); onDone?.(d._newId); scheduleRender();
     }
   });
@@ -949,41 +1105,90 @@ const authErr = e => {
   return t(map[e?.code] || 'errGeneric');
 };
 
-/* ───────── book switcher & shared family book ───────── */
-// one shared book per person → a single tap swaps between "my book" and the shared book
-function bookChip() {
-  const b = S.user && S.books?.[0]; if (!b) return '';
-  return `<button class="book-switch" data-a="bookSwap" aria-label="${t('swapBook')}">
-    <span class="${!S.meta ? 'on' : ''}">👤 ${t('myBook')}</span><span class="swap-ic">${I.swap}</span><span class="${S.meta ? 'on' : ''}">📒 ${esc(b.name)}</span></button>`;
+// shared book on screen: how much of it counts in my own total
+const mask = v => S.hidden ? '•••' : v;
+// line under the big number
+function curBookLine(es, total) {
+  if (S.meta) {
+    const mine = sum(es.filter(e => inMain(e, S.bookId)));
+    return `<button class="cur-book" data-a="bookDetail" data-v="${S.bookId}"><span>📒 ${t('inThisBook', { b: esc(bookName(S.bookId)) })} <b>${mask(fmt(total))}</b> · ${linked(S.bookId) || mine ? `${t('toMain')} <b>${mask(fmt(mine))}</b>` : t('notToMain')}</span><span class="caret">${I.chev}</span></button>`;
+  }
+  if (!es.some(e => e._book)) return '';
+  return `<button class="cur-book" data-a="toggleParts"><span>${t('fromWhere')}</span><span class="caret ${S.showParts ? 'up' : ''}">${I.chev}</span></button>`;
 }
+// main book: how much came from my own book and from each shared book
+function mainParts(es) {
+  const g = new Map(); es.forEach(e => { const k = e._book || 'me'; g.set(k, (g.get(k) || 0) + e.amt); });
+  return `<div class="bk-parts">${[...g].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<button class="bk-part" ${k === 'me' ? '' : `data-a="goBook" data-v="${k}"`}>${k === 'me' ? '👤 ' + t('ownEntries') : '📒 ' + esc(bookName(k))} <b>${mask(fmt(v))}</b></button>`).join('')}</div>`;
+}
+
+/* ───────── book switcher & shared books ───────── */
+function bookChip(small = false) {
+  if (!S.user || !S.books?.length) return '';
+  return `<button class="book-chip ${small ? 'sm' : ''}" data-a="bookPick"><span>${bookIcon(S.bookId)} ${esc(bookName(S.bookId))}</span><span class="caret">${I.swap}</span></button>`;
+}
+// one tap on the chip → every book with this month's total; most used first
 function openBookPick() {
-  openSheet(`<h3>${t('pickBook')}</h3><div class="card list">
-    <button class="lrow ${!S.meta ? 'on-row' : ''}" data-a="goBook" data-v="me">👤<span class="grow"><b>${t('myBook')}</b><small class="muted">${t('myBookSub')}</small></span>${!S.meta ? I.check : ''}</button>
-    ${S.books.map(b => `<button class="lrow ${S.bookId === b.id ? 'on-row' : ''}" data-a="goBook" data-v="${b.id}">📒<span class="grow"><b>${esc(b.name)}</b><small class="muted">${t('nMembers', { n: dg(b.members.length) })}</small></span>${S.bookId === b.id ? I.check : ''}</button>`).join('')}
-  </div><button class="btn soft wide" data-a="shared">${t('manageBooks')}</button>`, 'bookpick');
+  const [a, b] = periodRange(S.period), inP = e => e.date >= a && e.date <= b, u = usedAt();
+  const row = (id, sub, amt) => `<div class="bkp-row ${S.bookId === id ? 'on-row' : ''}"><button class="lrow" data-a="goBook" data-v="${id}"><span class="bk-ic">${bookIcon(id)}</span><span class="grow"><b>${esc(bookName(id))}</b>${sub ? `<small class="muted">${sub}</small>` : ''}</span><span class="bk-amt">${fmt(amt)}</span></button>${id !== 'me' ? `<button class="ib sm" data-a="bookDetail" data-v="${id}" aria-label="${t('bookSettings')}">${I.gear}</button>` : ''}</div>`;
+  const shRow = x => row(x.id, linked(x.id) ? t('goesToMain') : t('notToMainS'), sum(bookList(x.id).filter(inP)));
+  const live = liveBooks().sort((x, y) => (u[y.id] || 0) - (u[x.id] || 0)), done = (S.books || []).filter(x => doneBooks().includes(x.id));
+  openSheet(`<h3>${t('pickBook')}</h3><div class="card list bkp">
+    ${row('me', t('mainBookSub'), mainTotal(S.period))}
+    ${live.map(shRow).join('')}</div>
+    ${done.length ? `<details class="done-books"><summary>${t('doneBooks')} (${dg(done.length)})</summary><div class="card list bkp">${done.map(shRow).join('')}</div></details>` : ''}
+    <div class="row gap"><button class="btn soft grow" data-a="newBook">${I.plus} ${t('newBook')}</button><button class="btn soft grow" data-a="joinOpen">${t('joinWithCode')}</button></div>`, 'bookpick');
 }
-function openShared() {
-  if (!S.user) return openBackup(openShared);
-  const books = S.books || [];
-  if (books.length) return openBookDetail(books[0].id);
-  openSheet(`<h3>${t('sharedBook')}</h3><p class="muted small">${t('sharedIntro')}</p>
-    ${books.length ? `<div class="card list">${books.map(b => `<button class="lrow" data-a="bookDetail" data-v="${b.id}">📒<span class="grow"><b>${esc(b.name)}</b><small class="muted">${t('nMembers', { n: dg(b.members.length) })}${b.owner === S.user.uid ? ' · ' + t('owner') : ''}</small></span><span class="chev">${I.chev}</span></button>`).join('')}</div>` : ''}
-    <div class="card form"><b>${t('createBook')}</b><small class="muted">${isPro() ? t('createBookSub') : t('createBookPro')}</small>
-      <input id="bkName" placeholder="${t('bookNamePh')}" value="${t('familyBook')}" maxlength="30"><button class="btn primary" data-a="createBook">${isPro() ? '' : '👑 '}${t('createBtn')}</button></div>
-    <div class="card form"><b>${t('joinBook')}</b><small class="muted">${t('joinBookSub')}</small>
-      <input id="bkCode" placeholder="K7P2QX" maxlength="6" autocapitalize="characters" autocomplete="off" class="code-in"><p class="err" id="bkErr"></p><button class="btn soft" data-a="joinBook">${t('joinBtn')}</button></div>`, 'shared', 'tall');
+const linkToggle = (id, on) => `<label class="toggle-line link-t"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span class="sw"></span><span class="grow">${t('linkQ')}<small class="muted">${t('linkSub')}</small></span></label>`;
+// Settings → shared books: list + create + join
+function openShared(focus = '') {
+  if (!S.user) return openBackup(() => openShared(focus));
+  const books = S.books || [], owned = books.filter(b => b.owner === ME()).length, needPro = owned >= C.FREE_BOOKS && !isPro();
+  openSheet(`<h3>${t('sharedBooks')}</h3><p class="muted small">${t('sharedIntro')}</p>
+    ${books.length ? `<div class="card list">${books.map(b => `<button class="lrow" data-a="bookDetail" data-v="${b.id}"><span class="bk-ic">📒</span><span class="grow"><b>${esc(bookName(b.id))}</b><small class="muted">${t('nMembers', { n: dg(b.members.length) })}${b.owner === ME() ? ' · ' + t('owner') : ''} · ${linked(b.id) ? t('goesToMain') : t('notToMainS')}${doneBooks().includes(b.id) ? ' · ' + t('finished') : ''}</small></span><span class="chev">${I.chev}</span></button>`).join('')}</div>` : ''}
+    <div class="card form" id="newBookCard"><b>${t('newBook')} ${needPro ? proTag() : ''}</b><small class="muted">${needPro ? t('createBookPro') : t('createBookSub')}</small>
+      <input id="bkName" placeholder="${esc(defaultBookName())}" maxlength="30">
+      ${linkToggle('bkLink', true)}
+      <button class="btn primary" data-a="createBook">${needPro ? '👑 ' : ''}${t('createBtn')}</button></div>
+    <div class="card form" id="joinCard"><b>${t('joinBook')}</b><small class="muted">${t('joinBookSub')}</small>
+      <input id="bkCode" placeholder="K7P2QX" maxlength="6" autocapitalize="characters" autocomplete="off" class="code-in">
+      ${linkToggle('jnLink', true)}
+      <p class="err" id="bkErr"></p><button class="btn soft" data-a="joinBook">${t('joinBtn')}</button></div>`, 'shared', 'tall');
+  if (focus) setTimeout(() => { $('#' + focus)?.scrollIntoView({ block: 'center' }); $(focus === 'joinCard' ? '#bkCode' : '#bkName')?.focus(); }, 250);
 }
 function openBookDetail(id) {
   const b = (S.books || []).find(x => x.id === id); if (!b) return openShared();
-  const own = b.owner === S.user.uid;
-  openSheet(`<div class="sheet-h"><span class="eic" style="--c:var(--accent)">📒</span><div class="grow"><h3>${esc(b.name)}</h3><small class="muted">${own ? t('owner') : t('member')}</small></div></div>
-    ${own ? `<div class="card code-card"><small class="muted">${t('inviteCode')}</small><div class="code">${esc(b.code)}</div>
-      <div class="row gap"><button class="btn soft grow" data-a="copyText" data-v="${esc(b.code)}">${t('copy')}</button><button class="btn primary grow" data-a="shareCode" data-v="${esc(b.code)}">${t('share')}</button></div></div>` : ''}
-    <h4>${t('members')}</h4><div class="card list">${b.members.map(m => `<div class="lrow"><span class="avatar-sm">${esc(m.email[0].toUpperCase())}</span><span class="grow"><b>${esc(m.uid === S.user.uid ? t('me') : m.email.split('@')[0])}</b><small class="muted">${esc(m.email)}${m.uid === b.owner ? ' · ' + t('owner') : ''}</small></span>
-      ${own && m.uid !== b.owner ? `<button class="ib sm danger-t" data-a="kick" data-v="${id}" data-u="${m.uid}">${I.x}</button>` : ''}</div>`).join('')}</div>
+  const own = b.owner === ME(), m = bookMeta(id) || {}, n = b.members.length, max = m.max || 0, full = max && n >= max, done = doneBooks().includes(id);
+  const alias = S.settings.bookNames?.[id];
+  openSheet(`<div class="sheet-h"><span class="eic" style="--c:var(--accent)">📒</span><div class="grow"><h3>${esc(bookName(id))}</h3><small class="muted">${own ? t('owner') : t('member')} · ${max ? t('membersOf', { n: dg(n), m: dg(max) }) : t('nMembers', { n: dg(n) })}${alias ? ' · ' + t('realName', { n: esc(b.name) }) : ''}</small></div><button class="ib" data-a="renameBook" data-v="${id}" aria-label="${t('rename')}">${I.edit}</button></div>
+    ${own ? (full ? `<div class="note-card warn">👥 <span>${t('bookFullOwner', { n: dg(max) })}</span><button class="btn primary sm" data-a="pay">Pro</button></div>`
+      : `<div class="card code-card"><small class="muted">${t('inviteCode')}</small><div class="code">${esc(b.code)}</div>
+      <div class="row gap"><button class="btn soft grow" data-a="copyText" data-v="${esc(b.code)}">${t('copy')}</button><button class="btn primary grow" data-a="shareCode" data-v="${esc(b.code)}">${t('share')}</button></div></div>`) : ''}
+    <div class="card"><label class="toggle-line link-t"><input type="checkbox" data-a="setLink" data-v="${id}" ${linked(id) ? 'checked' : ''}><span class="sw"></span><span class="grow">${t('linkQ')}<small class="muted">${t('linkSub')}</small></span></label></div>
+    <h4>${t('members')}</h4>
+    <div class="card list">${b.members.map(x => `<div class="lrow"><span class="avatar-sm">${esc(x.email[0].toUpperCase())}</span><span class="grow"><b>${esc(x.uid === ME() ? t('me') : x.email.split('@')[0])}</b><small class="muted">${esc(x.email)}${x.uid === b.owner ? ' · ' + t('owner') : ''}</small></span>
+      ${own && x.uid !== b.owner ? `<button class="ib sm danger-t" data-a="kick" data-v="${id}" data-u="${x.uid}">${I.x}</button>` : ''}</div>`).join('')}</div>
     <button class="btn primary wide" data-a="goBook" data-v="${id}">${t('openBook')}</button>
     ${isDemo && own ? `<button class="btn soft wide" data-a="demoPartner" data-v="${id}">${t('demoPartner')}</button>` : ''}
+    <button class="btn soft wide" data-a="endBook" data-v="${id}">${done ? t('reopenBook') : t('endBook')}</button>
     ${!own ? `<button class="btn soft wide danger-t" data-a="leaveBook" data-v="${id}">${t('leaveBook')}</button>` : `<button class="btn soft wide danger-t" data-a="deleteBook" data-v="${id}">${t('deleteBook')}</button>`}`, 'bookdetail', 'tall');
+}
+// each person names a shared book their own way (only on their side)
+function renameBook(id) {
+  const b = (S.books || []).find(x => x.id === id); if (!b) return;
+  const d = document.createElement('div'); d.className = 'modal-wrap';
+  d.innerHTML = `<div class="modal"><h3>${t('rename')}</h3><p class="muted small">${t('renameSub')}</p><input id="rnIn" maxlength="30" value="${esc(bookName(id))}" placeholder="${esc(b.name)}">
+    <div class="row gap"><button class="btn soft grow" data-r="0">${t('cancel')}</button><button class="btn primary grow" data-r="1">${t('save')}</button></div></div>`;
+  d.addEventListener('click', e => {
+    const r = e.target.closest('[data-r]'); if (!r && e.target !== d) return;
+    if (r?.dataset.r === '1') {
+      const v = $('#rnIn', d).value.trim(), names = { ...(S.settings.bookNames || {}) };
+      if (!v || v === b.name) delete names[id]; else names[id] = v;
+      S.settings.bookNames = names; saveSettings(); render(); toast(t('saved'));
+    }
+    d.remove(); if (S.sheet === 'bookdetail') openBookDetail(id);
+  });
+  document.body.appendChild(d); setTimeout(() => $('#rnIn', d)?.select(), 100);
 }
 function whoSpent(es) {
   const m = new Map(); es.forEach(e => m.set(e.by || '', (m.get(e.by || '') || 0) + e.amt));
@@ -1085,6 +1290,50 @@ function shareCard() {
 function openPrivacy() {
   openSheet(`<h3>${t('privacy')}</h3><div class="prose">${t('privacyBody')}</div>
     <button class="btn primary wide" data-a="closeSheet">${t('done')}</button>`, 'privacy', 'tall');
+}
+/* ───────── tutorial: short swipeable cards ───────── */
+const TUT = ['hi', 'add', 'date', 'fix', 'cats', 'charts', 'targets', 'month', 'books', 'share', 'chips', 'backup'];
+const TUT_IC = { hi: '👋', add: '➕', date: '📅', fix: '✏️', cats: '🏷️', charts: '📊', targets: '🎯', month: '🗓️', books: '📒', share: '🔗', chips: '🔀', backup: '☁️' };
+function openTutorial(i = 0) {
+  S.tut = Math.max(0, Math.min(TUT.length - 1, i)); const k = TUT[S.tut], last = S.tut === TUT.length - 1;
+  openSheet(`<div class="tut"><div class="tut-ic">${TUT_IC[k]}</div><small class="muted">${dg(S.tut + 1)}/${dg(TUT.length)}</small><h3>${t('tut_' + k)}</h3>${(([p, ...li]) => `<p>${p}</p>${li.length ? `<ul class="tut-list">${li.map(x => `<li>${x}</li>`).join('')}</ul>` : ''}`)(t('tutD_' + k).split('|'))}
+    <div class="tut-dots">${TUT.map((_, j) => `<i class="${j === S.tut ? 'on' : ''}"></i>`).join('')}</div>
+    <div class="row gap">${S.tut ? `<button class="btn soft grow" data-a="tutGo" data-v="${S.tut - 1}">${t('prev')}</button>` : `<button class="btn plain grow" data-a="closeSheet">${t('skip')}</button>`}
+    ${last ? `<button class="btn primary grow" data-a="closeSheet">${t('letsGo')}</button>` : `<button class="btn primary grow" data-a="tutGo" data-v="${S.tut + 1}">${t('next')}</button>`}</div></div>`, 'tutorial');
+  const box = $('.tut'); if (box) attachSwipe(box, dir => openTutorial(S.tut + dir));
+}
+
+/* ───────── feedback: no sign-in needed; kept on the phone if offline ───────── */
+function openFeedback() {
+  S.fbKind ||= 'bug';
+  openSheet(`<h3>${t('fb')}</h3><p class="muted small">${t('fbSub')}</p>
+    <div class="chips fb-kinds">${['bug', 'idea', 'note'].map(k => `<button class="chip ${S.fbKind === k ? 'on' : ''}" data-a="fbKind" data-v="${k}">${t('fb_' + k)}</button>`).join('')}</div>
+    <textarea id="fbMsg" class="fb-msg" maxlength="1000" rows="6" placeholder="${t('fbPh')}">${esc(S.fbDraft || '')}</textarea>
+    <small class="muted right" id="fbCount">${dg((S.fbDraft || '').length)}/${dg(1000)}</small>
+    ${S.user ? '' : `<input id="fbContact" maxlength="80" placeholder="${t('fbContact')}" autocomplete="email">`}
+    <p class="muted small">🔒 ${t('fbNote')}</p>
+    <button class="btn primary wide" data-a="fbSend">${t('fbSend')}</button>`, 'feedback');
+  const m = $('#fbMsg'); m.oninput = () => { S.fbDraft = m.value; $('#fbCount').textContent = `${dg(m.value.length)}/${dg(1000)}`; };
+  setTimeout(() => m.focus(), 250);
+}
+async function flushFeedback() {
+  const q = safe(localStorage.getItem('tk_fb_queue'), []); if (!q.length || !store || !navigator.onLine) return;
+  const left = [];
+  for (const f of q) { try { await store.sendFeedback(f); } catch { left.push(f); } }
+  localStorage.setItem('tk_fb_queue', JSON.stringify(left));
+}
+async function sendFeedback() {
+  const msg = ($('#fbMsg').value || '').trim(); if (!msg) { shake('#fbMsg'); return toast(t('fbEmpty'), { type: 'warn' }); }
+  const day = todayStr(), lim = safe(localStorage.getItem('tk_fb_lim'), {});
+  if (lim.d === day && lim.n >= 5) return toast(t('fbLimit'), { type: 'warn' });
+  localStorage.setItem('tk_fb_lim', JSON.stringify({ d: day, n: (lim.d === day ? lim.n : 0) + 1 }));
+  const ua = navigator.userAgent, device = (/Android [\d.]+/.exec(ua)?.[0] || /iPhone OS [\d_]+/.exec(ua)?.[0]?.replace(/_/g, '.') || /Windows|Mac OS X|Linux/.exec(ua)?.[0] || 'web') + ' · ' + innerWidth + 'px';
+  const f = { kind: S.fbKind || 'bug', message: msg.slice(0, 1000), contact: ($('#fbContact')?.value || '').trim().slice(0, 80) || null, ver: C.APP_VERSION, device, lang: P.lang };
+  const q = safe(localStorage.getItem('tk_fb_queue'), []); q.push(f); localStorage.setItem('tk_fb_queue', JSON.stringify(q));
+  S.fbDraft = ''; closeSheet();
+  if (!navigator.onLine) return toast(t('fbQueued'));
+  await flushFeedback();
+  toast(safe(localStorage.getItem('tk_fb_queue'), []).length ? t('fbQueued') : t('fbSent'), { big: true });
 }
 function openAboutDev() {
   openSheet(`<div class="about"><img class="app-logo" src="icons/icon.svg" alt=""><h2 class="center">${t('appName')}</h2>
@@ -1300,26 +1549,43 @@ const ACT = {
   lockAfter: el => { const lc = lockCfg(); lc.after = +el.dataset.v; localStorage.setItem('tk_lock', JSON.stringify(lc)); render(); },
   shared: () => openShared(),
   bookPick: () => openBookPick(),
-  bookSwap: () => { const b = S.books?.[0]; if (b) switchBook(S.meta ? 'me' : b.id); },
-  goBook: el => switchBook(el.dataset.v),
+  newBook: () => openShared('newBookCard'),
+  joinOpen: () => openShared('joinCard'),
+  toggleParts: () => { S.showParts = !S.showParts; render(); },
+  setLink: el => { S.settings.bookLink = { ...(S.settings.bookLink || {}), [el.dataset.v]: el.checked }; saveSettings(); rebuildEntries(); render(); toast(t(el.checked ? 'linkOn' : 'linkOff')); },
+  renameBook: el => renameBook(el.dataset.v),
+  aBook: el => {
+    const id = el.dataset.v; A.book = A.book === id ? null : id; A.main = A.book ? linked(A.book) : true;
+    setCatCtx(A.book); if (A.cat && !cats().some(c => c.id === A.cat)) A.cat = null; A.more = false; rerenderAdd();
+  },
+  aMain: () => { if (!A.book) return toast(t('mainAlways')); A.main = !A.main; rerenderAdd(); },
+  endBook: el => {
+    const id = el.dataset.v, d = new Set(doneBooks()), ending = !d.has(id);
+    if (ending) d.add(id); else d.delete(id);
+    S.settings.doneBooks = [...d]; saveSettings();
+    toast(t(ending ? 'bookEnded' : 'bookReopened')); if (ending && S.bookId === id) switchBook('me', true); render(); openBookDetail(id);
+  },
+  goBook: el => { if (S.view !== 'charts') S.view = 'home'; scrollTo(0, 0); switchBook(el.dataset.v); },
   bookDetail: el => openBookDetail(el.dataset.v),
   async createBook() {
-    if (!isPro()) return openPaywall();
-    if (S.books?.length) return toast(t('oneBookOnly'), { type: 'warn' });
-    const name = ($('#bkName').value || t('familyBook')).trim();
+    if ((S.books || []).filter(b => b.owner === ME()).length >= C.FREE_BOOKS && !isPro()) return openPaywall('books');
+    const name = ($('#bkName').value.trim() || defaultBookName()), link = $('#bkLink').checked;
     try {
-      const b = await store.createBook(name, { cats: S.settings.cats.map(c => ({ ...c })), targets: [], updatedAt: Date.now() });
+      const meta = { cats: S.settings.cats.map(c => ({ ...c })), targets: [], max: proState().s === 'free' ? C.FREE_MEMBERS : 0, updatedAt: Date.now() };
+      const b = await store.createBook(name, meta);
+      localStorage.setItem(bkeys(b.id).meta, JSON.stringify({ id: b.id, name, owner: ME(), code: b.code, members: [{ uid: ME(), email: S.user.email }], ...meta }));
       S.books = await store.myBooks(); localStorage.setItem('tk_books', JSON.stringify(S.books));
+      S.settings.bookLink = { ...(S.settings.bookLink || {}), [b.id]: link }; saveSettings();
       confetti(60); openBookDetail(b.id);
     } catch (e) {
-      if (e.code === 'book/need-pro') return openPaywall();
+      if (e.code === 'book/need-pro') return openPaywall('books');
       toast(t(e.code === 'book/one-only' ? 'oneBookOnly' : e.code === 'net' ? 'netError' : 'errGeneric'), { type: 'warn' });
     }
   },
   async joinBook() {
-    const code = ($('#bkCode').value || '').trim().toUpperCase();
-    try { const id = await store.joinBook(code); S.books = await store.myBooks(); localStorage.setItem('tk_books', JSON.stringify(S.books)); toast(t('joined'), { big: true }); switchBook(id); }
-    catch (e) { $('#bkErr').textContent = t(e.code === 'book/not-found' ? 'codeWrong' : e.code === 'book/one-only' ? 'oneBookOnly' : e.code === 'net' ? 'netError' : 'errGeneric'); }
+    const code = ($('#bkCode').value || '').trim().toUpperCase(), link = $('#jnLink').checked;
+    try { const id = await store.joinBook(code); S.settings.bookLink = { ...(S.settings.bookLink || {}), [id]: link }; saveSettings(); S.books = await store.myBooks(); localStorage.setItem('tk_books', JSON.stringify(S.books)); toast(t('joined'), { big: true }); switchBook(id); }
+    catch (e) { $('#bkErr').textContent = t(e.code === 'book/not-found' ? 'codeWrong' : e.code === 'book/full' ? 'bookFull' : e.code === 'net' ? 'netError' : 'errGeneric'); }
   },
   async kick(el) {
     if (!await askConfirm(t('kickConfirm'), t('remove'))) return;
@@ -1329,15 +1595,21 @@ const ACT = {
   async leaveBook(el) {
     if (!await askConfirm(t('leaveConfirm'), t('leaveBook'))) return; const id = el.dataset.v;
     try { await store.leaveBook(id); } catch (e) { return toast(t(e.code === 'net' ? 'netError' : 'errGeneric'), { type: 'warn' }); }
-    dropBookLocal(id); S.books = (S.books || []).filter(b => b.id !== id); localStorage.setItem('tk_books', JSON.stringify(S.books)); closeSheet(); switchBook('me');
+    keepMine(id); dropBookLocal(id); S.books = (S.books || []).filter(b => b.id !== id); localStorage.setItem('tk_books', JSON.stringify(S.books)); closeSheet(); switchBook('me');
   },
   async deleteBook(el) {
     if (!await askConfirm(t('deleteBookConfirm'), t('deleteBook'))) return; const id = el.dataset.v;
     try { await store.deleteBook(id); } catch (e) { return toast(t(e.code === 'net' ? 'netError' : 'errGeneric'), { type: 'warn' }); }
-    dropBookLocal(id); S.books = (S.books || []).filter(b => b.id !== id); localStorage.setItem('tk_books', JSON.stringify(S.books)); closeSheet(); switchBook('me');
+    keepMine(id); dropBookLocal(id); S.books = (S.books || []).filter(b => b.id !== id); localStorage.setItem('tk_books', JSON.stringify(S.books)); closeSheet(); switchBook('me');
   },
   async shareCode(el) { const txt = t('inviteMsg', { c: el.dataset.v }) + ' ' + appLink(); if (navigator.share) { try { await navigator.share({ text: txt }); } catch { } } else { try { await navigator.clipboard.writeText(txt); toast(t('copied')); } catch { } } },
-  async demoPartner(el) { await store.demoAddPartner(el.dataset.v); S.books = await store.myBooks(); localStorage.setItem('tk_books', JSON.stringify(S.books)); if (S.bookId === el.dataset.v) await sync(); openBookDetail(el.dataset.v); toast(t('demoPartnerDone')); },
+  async demoPartner(el) {
+    const id = el.dataset.v;
+    try { await store.demoAddPartner(id); } catch (e) { return toast(t('bookFullOwner', { n: dg(bookMeta(id)?.max || C.FREE_MEMBERS) }), { type: 'warn' }); }
+    S.books = await store.myBooks(); localStorage.setItem('tk_books', JSON.stringify(S.books));
+    if (S.bookId === id) await sync(); else { await syncStored(id); rebuildEntries(); }
+    render(); openBookDetail(id); toast(t('demoPartnerDone'));
+  },
   proBenefits: () => openProBenefits(),
   proGo: el => { closeSheet(); setTimeout(() => ACT[el.dataset.v]?.(), 300); },
   demoPro: el => { localStorage.setItem('tk_demo_pro', el.checked ? '1' : '0'); if (el.checked) localStorage.setItem('tk_demo_trial_end', '0'); enforceFree(); render(); },
@@ -1348,6 +1620,11 @@ const ACT = {
     else { try { await navigator.clipboard.writeText(t('shareMsg') + ' ' + appLink()); toast(t('copied')); } catch { toast(appLink()); } }
   },
   aboutDev: () => openAboutDev(),
+  feedback: () => openFeedback(),
+  tutorial: () => openTutorial(0),
+  tutGo: el => openTutorial(+el.dataset.v),
+  fbKind: el => { S.fbKind = el.dataset.v; $$('.fb-kinds .chip').forEach(b => b.classList.toggle('on', b.dataset.v === S.fbKind)); },
+  fbSend: () => sendFeedback(),
   payNow: () => openPay(),
 };
 

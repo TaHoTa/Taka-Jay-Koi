@@ -94,7 +94,6 @@ function demoServer() {
     async createBook(name, meta) {
       await wait();
       const db = load(), id = 'b' + rid(10), A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-      if (Object.values(db.books || {}).some(x => x.members.some(m => m.uid === cur.uid))) throw err('book/one-only');
       let code; do { code = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => A[b % 32]).join(''); } while (Object.values(db.books || {}).some(b => b.code === code));
       (db.books ||= {})[id] = { id, name, owner: cur.uid, code, members: [{ uid: cur.uid, email: cur.email }], meta };
       (db.bookEntries ||= {})[id] = {};
@@ -109,9 +108,10 @@ function demoServer() {
       await wait();
       const db = load(), b = Object.values(db.books || {}).find(x => x.code === code);
       if (!b) throw err('book/not-found');
-      const already = Object.values(db.books || {}).some(x => x.id !== b.id && x.members.some(m => m.uid === cur.uid));
-      if (already) throw err('book/one-only');     // one shared book per person
-      if (!b.members.some(m => m.uid === cur.uid)) b.members.push({ uid: cur.uid, email: cur.email });
+      if (!b.members.some(m => m.uid === cur.uid)) {
+        if (b.meta?.max && b.members.length >= b.meta.max) throw err('book/full');   // free owner: up to 4 people
+        b.members.push({ uid: cur.uid, email: cur.email });
+      }
       save(db); return b.id;
     },
     async bookInfo(id) {
@@ -132,15 +132,26 @@ function demoServer() {
     async deleteBook(id) { const db = load(); if (db.books?.[id]?.owner !== cur.uid) throw err('book/not-owner'); delete db.books[id]; delete db.bookEntries?.[id]; save(db); },
     // demo only: pretend a family member joined and logged a few expenses
     async demoAddPartner(id) {
-      const db = load(), b = db.books[id], uid = 'u-demo-partner';
-      if (!b.members.some(m => m.uid === uid)) b.members.push({ uid, email: 'nusrat@demo.com' });
+      const db = load(), b = db.books[id];
+      const people = ['nusrat', 'rony', 'sumon', 'mitu', 'arif', 'jui', 'tanvir'];
+      const name = people.find(n => !b.members.some(m => m.uid === 'u-demo-' + n));
+      if (!name) throw err('book/full');
+      if (b.meta?.max && b.members.length >= b.meta.max) throw err('book/full');
+      const uid = 'u-demo-' + name, k0 = b.members.length;
+      b.members.push({ uid, email: name + '@demo.com' });
       const box = ((db.bookEntries ||= {})[id] ||= {}), d = new Date(), pad = n => String(n).padStart(2, '0');
       const day = k => { const x = new Date(d.getFullYear(), d.getMonth(), Math.max(1, d.getDate() - k)); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
-      [[1850, 'grocery', 'মাছ-সবজি', 0], [650, 'food', '', 1], [1200, 'shopping', 'বাচ্চার জামা', 2], [300, 'transport', 'রিকশা', 3]].forEach(([amt, cat, note, k], i) => {
-        const eid = 'demo-p-' + i; box[eid] = { id: eid, amt, cat, note, date: day(k), created: Date.now() - i, updatedAt: Date.now(), by: uid };
+      const sets = [[[1850, 'grocery', 'মাছ-সবজি'], [650, 'food', '']], [[1200, 'shopping', ''], [300, 'transport', 'রিকশা']], [[900, 'food', 'নাশতা'], [450, 'transport', '']], [[700, 'bills', ''], [250, 'food', 'চা']]];
+      sets[k0 % sets.length].forEach(([amt, cat, note], i) => {
+        const eid = 'demo-' + name + '-' + i; box[eid] = { id: eid, amt, cat, note, date: day(i + k0), created: Date.now() - i, updatedAt: Date.now(), by: uid };
       });
       save(db);
     },
+    // feedback: anyone can send (no sign-in); only the admin reads it
+    async sendFeedback(f) { const db = load(); (db.feedback ||= []).push({ ...f, id: 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), createdAt: Date.now(), seen: false, uid: cur?.uid || null, email: cur?.email || null }); save(db); ping(); },
+    listenFeedback(cb) { return watch(() => cb([...(load().feedback || [])].sort((a, b) => b.createdAt - a.createdAt))); },
+    async setFeedbackSeen(id, seen) { const db = load(), f = (db.feedback || []).find(x => x.id === id); if (f) f.seen = seen; save(db); ping(); },
+    async deleteFeedback(id) { const db = load(); db.feedback = (db.feedback || []).filter(x => x.id !== id); save(db); ping(); },
     // admin
     listenAllPayments(cb) { return watch(() => cb(Object.values(load().payments).sort((a, b) => b.createdAt - a.createdAt))); },
     async approve(p) { const db = load(); db.payments[p.trxId].status = 'approved'; db.payments[p.trxId].decidedAt = Date.now(); if (db.users[p.uid]) { db.users[p.uid].pro = true; db.users[p.uid].proSince = Date.now(); } save(db); ping(); },
@@ -214,7 +225,7 @@ async function supabaseServer() {
     const rows = [];
     let maxSync = since;
     for (let from = 0; ; from += 1000) {
-      let q = sb.from('entries').select('id,amt,cat,note,date,rec,created,updated_at,deleted,who,synced_at').eq('book_id', b);
+      let q = sb.from('entries').select('id,amt,cat,note,date,rec,created,updated_at,deleted,who,main,synced_at').eq('book_id', b);
       if (since) q = q.gt('synced_at', since);
       const { data, error } = await q.order('synced_at').range(from, from + 999);
       if (error) fail(error);
@@ -226,12 +237,12 @@ async function supabaseServer() {
     if (full) localStorage.setItem(fullKey, String(Date.now()));
     return rows.map(r => r.deleted
       ? { id: r.id, deleted: true, updatedAt: Number(r.updated_at) }
-      : { id: r.id, amt: Number(r.amt), cat: r.cat, note: r.note || '', date: r.date, rec: r.rec || null, created: Number(r.created) || 0, updatedAt: Number(r.updated_at), ...(r.who ? { by: r.who } : {}) });
+      : { id: r.id, amt: Number(r.amt), cat: r.cat, note: r.note || '', date: r.date, rec: r.rec || null, created: Number(r.created) || 0, updatedAt: Number(r.updated_at), ...(r.who ? { by: r.who } : {}), ...(r.main != null ? { main: r.main } : {}) });
   }
   async function pushTo(b, list) {
     const rows = list.map(e => e.deleted
       ? { book_id: b, id: e.id, deleted: true, updated_at: e.updatedAt, by: user.uid, amt: 0 }
-      : { book_id: b, id: e.id, amt: e.amt, cat: e.cat, note: e.note || '', date: e.date, rec: e.rec || null, created: e.created || 0, updated_at: e.updatedAt, deleted: false, by: user.uid, who: e.by || user.uid });
+      : { book_id: b, id: e.id, amt: e.amt, cat: e.cat, note: e.note || '', date: e.date, rec: e.rec || null, created: e.created || 0, updated_at: e.updatedAt, deleted: false, by: user.uid, who: e.by || user.uid, main: typeof e.main === 'boolean' ? e.main : null });
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await sb.from('entries').upsert(rows.slice(i, i + 500), { onConflict: 'book_id,id' });
       if (error) fail(error);
@@ -317,6 +328,20 @@ async function supabaseServer() {
     async leaveBook(id) { await rpc('leave_book', { p_book: id }); forgetBook(id); },
     async deleteBook(id) { await rpc('delete_book', { p_book: id }); forgetBook(id); },
     async demoAddPartner() {},
+    // feedback: anyone can send (no sign-in); only the admin can read / mark / delete (RLS)
+    async sendFeedback(f) {
+      const { error } = await sb.from('feedback').insert({ kind: f.kind, message: f.message, contact: f.contact || null, app_version: f.ver, device: f.device, lang: f.lang, user_id: user?.uid || null, email: user?.email || null });
+      if (error) fail(error);
+    },
+    listenFeedback(cb) {
+      return poll(async () => {
+        const { data, error } = await sb.from('feedback').select('*').order('created_at', { ascending: false }).limit(300);
+        if (!error) cb(data.map(r => ({ id: r.id, kind: r.kind, message: r.message, contact: r.contact, ver: r.app_version, device: r.device, lang: r.lang, email: r.email, seen: r.seen, createdAt: Date.parse(r.created_at) })));
+        else console.error(error);
+      }, 30000);
+    },
+    async setFeedbackSeen(id, seen) { const { error } = await sb.from('feedback').update({ seen }).eq('id', id); if (error) throw error; runPollers(); },
+    async deleteFeedback(id) { const { error } = await sb.from('feedback').delete().eq('id', id); if (error) throw error; runPollers(); },
     // admin (every check is repeated on the server inside the SQL functions)
     listenAllPayments(cb) {
       return poll(async () => {
