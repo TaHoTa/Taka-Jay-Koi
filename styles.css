@@ -552,3 +552,20 @@ small.right { display: block; text-align: right; }
 .tut-dots { display: flex; gap: 5px; justify-content: center; margin: 6px 0 10px; flex-wrap: wrap; }
 .tut-dots i { width: 7px; height: 7px; border-radius: 99px; background: var(--line); transition: width .2s; }
 .tut-dots i.on { width: 20px; background: var(--accent-bg); }
+
+/* ── season: winter + New Year (subtle) ── */
+#snow { position: fixed; inset: 0; pointer-events: none; z-index: 1; overflow: hidden; }
+#snow i { position: absolute; top: -24px; font-style: normal; color: #9cc8f0; opacity: .55; font-size: calc(14px * var(--s)); animation: snowfall var(--d) linear var(--w) infinite; }
+[data-mode="dark"] #snow i { color: #dbeafe; opacity: .4; }
+@media (prefers-color-scheme: dark) { [data-mode="system"] #snow i { color: #dbeafe; opacity: .4; } }
+@keyframes snowfall { 0% { transform: translate(0, -24px) rotate(0); } 100% { transform: translate(var(--x), 105vh) rotate(160deg); } }
+.app { position: relative; z-index: 2; }
+[data-season="winter"] .summary { position: relative; overflow: hidden; }
+[data-season="winter"] .summary::after { content: "❄"; position: absolute; right: 12px; top: 8px; font-size: 1.1rem; opacity: .22; color: #7fb3e6; pointer-events: none; }
+[data-season="winter"] .summary::before { content: "❄"; position: absolute; left: 14px; bottom: 10px; font-size: .8rem; opacity: .16; color: #7fb3e6; pointer-events: none; }
+.season-card { display: flex; align-items: center; gap: 10px; width: 100%; margin: 0 0 12px; padding: 11px 14px; border-radius: 16px; text-align: left; font-size: 1.2rem;
+  background: linear-gradient(135deg, rgba(147,197,253,.18), rgba(196,181,253,.16)); border: 1px solid rgba(147,197,253,.35); color: var(--text); }
+.season-card.ny { background: linear-gradient(135deg, rgba(251,191,36,.18), rgba(244,114,182,.16)); border-color: rgba(251,191,36,.4); }
+.season-card span { flex: 1; display: grid; gap: 2px; font-size: .9rem; } .season-card small { color: var(--muted); font-size: .78rem; }
+.season-card svg { width: 16px; height: 16px; color: var(--muted); }
+.season-ic { width: 24px; text-align: center; }

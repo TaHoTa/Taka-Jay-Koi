@@ -4,6 +4,7 @@ import { payments, validTrxId } from './payments.js';
 import { T, CATS, PRESETS, THEMES, MONTHS, MONTHS_S, WDAYS, WDAYS_S, CHEERS, CAT_COLORS, EMOJI_GROUPS, FONTS_BN, FONTS_EN, DEVELOPER } from './i18n.js';
 import { barChart, donut, ring } from './charts.js';
 import { I } from './icons.js';
+const APP_VERSION = '2.3.0';   // the version is set here now, so config.js never has to change for an update
 
 let store;
 const $ = (s, el = document) => el.querySelector(s);
@@ -427,9 +428,65 @@ function askConfirm(msg, okText, danger = true) {
   });
 }
 
+/* ───────── season: subtle winter snow + New Year (on for everyone, ends by itself) ───────── */
+const SEASON = { from: '2026-12-01', end: '2027-01-05', ny: '2027-01-01' };   // end = first day it is OFF
+const seasonOn = () => { const d = todayStr(); return d >= SEASON.from && d < SEASON.end; };
+const seasonShow = () => seasonOn() && P.season !== false;
+function applySeason() {
+  const on = seasonShow(); document.documentElement.dataset.season = on ? 'winter' : '';
+  let L = $('#snow');
+  if (!on || matchMedia('(prefers-reduced-motion: reduce)').matches) { L?.remove(); return; }
+  if (L) return;
+  L = document.createElement('div'); L.id = 'snow'; L.setAttribute('aria-hidden', 'true');
+  L.innerHTML = Array.from({ length: 16 }, (_, i) => `<i style="left:${(i * 6.3 + Math.random() * 5).toFixed(1)}%;--d:${(11 + Math.random() * 9).toFixed(1)}s;--w:${(-Math.random() * 20).toFixed(1)}s;--s:${(0.55 + Math.random() * 0.6).toFixed(2)};--x:${Math.round(Math.random() * 40 - 20)}px">❄</i>`).join('');
+  document.body.appendChild(L);
+}
+// main-book total for a whole year (my book + my linked shared expenses)
+function yearMainTotal(y) {
+  const inY = e => e.date.startsWith(y + '-');
+  let v = sum(bookList('me').filter(inY));
+  if (S.user) (S.books || []).forEach(b => { v += sum(bookList(b.id).filter(e => inY(e) && inMain(e, b.id))); });
+  return v;
+}
+function seasonCard() {
+  if (!seasonShow()) return '';
+  const td = todayStr(), ny = SEASON.ny, y0 = +ny.slice(0, 4) - 1;
+  if (td < ny) {
+    const left = diffDays(td, ny);
+    const yt = left === 1 ? yearMainTotal(y0) : 0;
+    if (left === 1 && yt) return `<button class="season-card" data-a="nyYear" data-v="${y0}">🎇 <span><b>${t('nyEve')}</b><small>${t('nyEveSub', { y: dg(y0), a: fmt(Math.round(yt)) })}</small></span>${I.chev}</button>`;
+    return `<div class="season-card">❄️ <span><b>${t('nyCount', { y: dg(y0 + 1), n: dg(left) })}</b><small>${t('winterSub')}</small></span></div>`;
+  }
+  const tot = yearMainTotal(y0);
+  return `<button class="season-card ny" data-a="nyYear" data-v="${y0}">🎉 <span><b>${t('nyHello', { y: dg(y0 + 1) })}</b><small>${tot ? t('nySub', { y: dg(y0), a: fmt(Math.round(tot)) }) : t('nySub0')}</small></span>${tot ? I.chev : ''}</button>`;
+}
+function seasonGreet() {
+  if (!seasonShow() || todayStr() < SEASON.ny || localStorage.getItem('tk_ny_' + SEASON.ny)) return;
+  localStorage.setItem('tk_ny_' + SEASON.ny, '1');
+  setTimeout(() => { confetti(120); toast(t('nyToast', { y: dg(+SEASON.ny.slice(0, 4)) }), { big: true }); }, 900);
+}
+
+/* ───────── offline: register the service worker; take updates quietly ───────── */
+function registerSW() {
+  if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+  const t0 = Date.now(); let pending = false;
+  navigator.serviceWorker.register('./sw.js').then(r => {
+    setInterval(() => r.update().catch(() => { }), 30 * 60000);   // look for a new version every 30 min
+  }).catch(e => console.warn('sw', e));
+  // a new version took over: reload right away if we just opened, else the next time the app goes to the background
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!navigator.serviceWorker.controller) return;
+    const busy = S.sheet || $('.modal-wrap');
+    if (Date.now() - t0 < 4000 && !busy) return location.reload();
+    pending = true;
+  });
+  document.addEventListener('visibilitychange', () => { if (pending && document.hidden) location.reload(); });
+}
+
 /* ───────── boot ───────── */
 async function boot() {
-  loadLocal(); applyPrefs();
+  registerSW();
+  loadLocal(); applyPrefs(); applySeason();
   S.bookId = 'me'; S.meta = null; S.books = safe(localStorage.getItem('tk_books'), []); S.user = null;
   const ab = localStorage.getItem('tk_active_book');
   if (ab && ab !== 'me' && S.books.some(b => b.id === ab)) switchBook(ab, true);
@@ -442,9 +499,8 @@ async function boot() {
     S.period = shiftPeriod(S.period, dir); render();
     const c = $('.cal'); if (c) c.classList.add(dir > 0 ? 'in-l' : 'in-r');
   });
-  store = await initStore();
-  store.onRecovery?.(() => setTimeout(openNewPassword, 300));
-  store.onAuth(onAuth);
+  seasonGreet();
+  await connectStore();
   runRecurring(); checkBadges(true);
   setInterval(() => { if (!document.hidden) sync(); }, 60000);
   document.addEventListener('visibilitychange', () => {
@@ -457,6 +513,24 @@ async function boot() {
   flushFeedback();
 }
 
+// works offline: if the sync library can't load (first open without internet), keep going on this phone and connect later
+async function connectStore() {
+  try {
+    store = await initStore();
+  } catch (e) {
+    console.warn('offline: sync later', e);
+    store = offlineStore();
+    addEventListener('online', () => { if (store.offline) connectStore(); }, { once: true });
+    return;
+  }
+  store.onRecovery?.(() => setTimeout(openNewPassword, 300));
+  store.onAuth(onAuth);
+}
+function offlineStore() {
+  const no = async () => { throw Object.assign(new Error('net'), { code: 'net' }); };
+  return new Proxy({ offline: true, mode: 'offline', onAuth: () => { }, onRecovery: () => { }, currentUser: () => null, isAdmin: () => false,
+    listenProfile: () => () => { }, listenMyPayments: () => () => { }, myBooks: async () => S.books || [], sendFeedback: no }, { get: (o, k) => k in o ? o[k] : no });
+}
 function onAuth(u) {
   S.unsub.forEach(f => f && f()); S.unsub = [];
   S.user = u; S.profile = null; S.payments = [];
@@ -533,7 +607,8 @@ function vHome() {
     ${bookChip()}
     <section class="summary">${P.hideBtn && isPro() ? `<button class="eye" data-a="toggleHide" aria-label="hide">${S.hidden ? I.eyeOff : I.eye}</button>` : ''}<small>${t(S.meta ? 'mainTotalPeriod' : 'spentThisPeriod')}</small><div class="big-amt ${S.hidden ? 'masked' : ''}" id="bigAmt">${S.hidden ? '•••••' : fmt(Math.round(myTot))}</div><small class="unit">${t('taka')}</small>
     ${multi ? curBookLine(es, total) : ''}</section>
-    ${multi && !S.meta && S.showParts ? mainParts(es) : ''}`;
+    ${multi && !S.meta && S.showParts ? mainParts(es) : ''}
+    ${seasonCard()}`;
 
   if (ps.s === 'trial' && ps.left <= 2) h += `<button class="note-card warn" data-a="pay">${I.crown}<span>${t('trialEnding', { d: dg(ps.left) })}</span>${I.chev}</button>`;
   if (S.payments.some(p => p.status === 'pending')) h += `<div class="note-card">⏳ <span>${t('payPendingShort')}</span></div>`;
@@ -671,6 +746,7 @@ function vMe() {
   </div>
   <div class="sec-h"><h3>${t('looks')}</h3></div><div class="card list">
     ${meRow(I.palette, t('theme'), `<i class="swatch" style="background:var(--accent-bg)"></i>`, 'theme')}
+    ${seasonOn() ? `<label class="lrow toggle-row"><span class="season-ic">❄️</span><span class="grow"><span>${t('seasonSet')}</span><small class="muted">${t('seasonSub')}</small></span><input type="checkbox" data-a="season" ${P.season !== false ? 'checked' : ''}><span class="sw"></span></label>` : ''}
     <label class="lrow toggle-row">${I.eye}<span class="grow"><span>${t('hideBtnSet')} ${proTag()}</span><small class="muted">${isPro() ? t('hideBtnSub') : ''}</small></span><input type="checkbox" data-a="hideBtn" ${P.hideBtn && isPro() ? 'checked' : ''}><span class="sw"></span></label>
     <div class="lrow">${I.moon}<span class="grow">${t('mode')}</span><div class="seg mini">${['light', 'dark', 'system'].map(m => `<button class="${P.mode === m ? 'on' : ''}" data-a="mode" data-v="${m}">${t('mode_' + m)}</button>`).join('')}</div></div>
     <div class="lrow">${I.globe}<span class="grow">${t('language')}</span><div class="seg mini"><button class="${P.lang === 'bn' ? 'on' : ''}" data-a="lang" data-v="bn">বাংলা</button><button class="${P.lang === 'en' ? 'on' : ''}" data-a="lang" data-v="en">English</button></div></div>
@@ -694,7 +770,7 @@ function vMe() {
   <label class="toggle-line demo-pro"><input type="checkbox" data-a="demoTrialEnd" ${localStorage.getItem('tk_demo_trial_end') === '1' ? 'checked' : ''}><span class="sw"></span><span class="grow">${t('demoTrialEnd')}<small class="muted">${t('demoTrialEndSub')}</small></span></label>` : ''}
   ${S.user && store.isAdmin() ? `<a class="btn soft wide" href="admin.html">${t('adminPage')}</a>` : ''}
   ${S.user ? `<button class="btn soft wide danger-t" data-a="logout">${I.logout} ${t('logout')}</button>` : ''}
-  <p class="hint">${t('appName')} · v${C.APP_VERSION}${isDemo ? ' · demo' : ''} · ${t('madeBy')} ${esc(DEVELOPER.name)}</p></div>`;
+  <p class="hint">${t('appName')} · v${APP_VERSION}${isDemo ? ' · demo' : ''} · ${t('madeBy')} ${esc(DEVELOPER.name)}</p></div>`;
   return h;
 }
 const meRow = (ic, l, v, a) => `<button class="lrow" data-a="${a}">${ic}<span class="grow">${l}</span><small class="muted">${v}</small><span class="chev">${I.chev}</span></button>`;
@@ -1328,7 +1404,7 @@ async function sendFeedback() {
   if (lim.d === day && lim.n >= 5) return toast(t('fbLimit'), { type: 'warn' });
   localStorage.setItem('tk_fb_lim', JSON.stringify({ d: day, n: (lim.d === day ? lim.n : 0) + 1 }));
   const ua = navigator.userAgent, device = (/Android [\d.]+/.exec(ua)?.[0] || /iPhone OS [\d_]+/.exec(ua)?.[0]?.replace(/_/g, '.') || /Windows|Mac OS X|Linux/.exec(ua)?.[0] || 'web') + ' · ' + innerWidth + 'px';
-  const f = { kind: S.fbKind || 'bug', message: msg.slice(0, 1000), contact: ($('#fbContact')?.value || '').trim().slice(0, 80) || null, ver: C.APP_VERSION, device, lang: P.lang };
+  const f = { kind: S.fbKind || 'bug', message: msg.slice(0, 1000), contact: ($('#fbContact')?.value || '').trim().slice(0, 80) || null, ver: APP_VERSION, device, lang: P.lang };
   const q = safe(localStorage.getItem('tk_fb_queue'), []); q.push(f); localStorage.setItem('tk_fb_queue', JSON.stringify(q));
   S.fbDraft = ''; closeSheet();
   if (!navigator.onLine) return toast(t('fbQueued'));
@@ -1337,7 +1413,7 @@ async function sendFeedback() {
 }
 function openAboutDev() {
   openSheet(`<div class="about"><img class="app-logo" src="icons/icon.svg" alt=""><h2 class="center">${t('appName')}</h2>
-    <p class="muted small center">${t('tagline')} · v${C.APP_VERSION}</p><div class="about-sep"></div>
+    <p class="muted small center">${t('tagline')} · v${APP_VERSION}</p><div class="about-sep"></div>
     <small class="muted center">${t('aboutDev')}</small><h3 class="center">${esc(DEVELOPER.name)}</h3>
     <div class="card list"><a class="lrow" href="mailto:${DEVELOPER.email}">${I.mail}<span class="grow">${esc(DEVELOPER.email)}</span><span class="chev">${I.chev}</span></a></div>
     <button class="btn soft wide" data-a="copyText" data-v="${esc(DEVELOPER.email)}">${t('copyEmail')}</button>
@@ -1544,6 +1620,8 @@ const ACT = {
   goInsights: () => { S.view = 'charts'; S.chartTab = 'insights'; render(); scrollTo(0, 0); },
   goSettings: () => { S.view = 'me'; render(); setTimeout(() => $('.toggle-row')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100); },
   toggleHide: () => { S.hidden = !S.hidden; buzz(8); render(); },
+  season: el => { setPref('season', el.checked); applySeason(); render(); },
+  nyYear: el => { S.view = 'charts'; S.chartTab = 'year'; S.year = +el.dataset.v; scrollTo(0, 0); showApp(); },
   hideBtn: el => { if (!isPro()) { el.checked = false; return openPaywall(); } setPref('hideBtn', el.checked); S.hidden = el.checked; render(); },
   lockToggle: el => { if (el.checked) enableLock(); else disableLock(); },
   lockAfter: el => { const lc = lockCfg(); lc.after = +el.dataset.v; localStorage.setItem('tk_lock', JSON.stringify(lc)); render(); },
