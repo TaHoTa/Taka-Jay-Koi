@@ -3,7 +3,7 @@
 // • In the background each file is checked online; a new version is used the next time the app opens.
 // • The sync library (jsdelivr) and Google fonts are kept too, so the app also works with no internet.
 // Change V on every update so phones pick up the new files.
-const V = 'tk-v2.3.0';
+const V = 'tk-v2.3.1';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './store.js', './i18n.js', './charts.js', './icons.js',
   './config.js', './payments.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
   './fonts/fonts.css', './fonts/hind-siliguri-bengali-400-normal.woff2', './fonts/hind-siliguri-bengali-500-normal.woff2',

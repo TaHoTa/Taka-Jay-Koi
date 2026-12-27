@@ -4,7 +4,7 @@ import { payments, validTrxId } from './payments.js';
 import { T, CATS, PRESETS, THEMES, MONTHS, MONTHS_S, WDAYS, WDAYS_S, CHEERS, CAT_COLORS, EMOJI_GROUPS, FONTS_BN, FONTS_EN, DEVELOPER } from './i18n.js';
 import { barChart, donut, ring } from './charts.js';
 import { I } from './icons.js';
-const APP_VERSION = '2.3.0';   // the version is set here now, so config.js never has to change for an update
+const APP_VERSION = '2.3.1';   // the version is set here now, so config.js never has to change for an update
 
 let store;
 const $ = (s, el = document) => el.querySelector(s);
@@ -138,6 +138,7 @@ function loadLocal() {
   P = st.prefs;
   S.entries = new Map(Object.entries(S.data.entries));
   if (!localStorage.getItem(LK.settings)) localStorage.setItem(LK.settings, JSON.stringify(st));
+  const back = restoreCats(); if (back) S.catsRestored = back;
 }
 const bkeys = id => id === 'me' ? { data: LK.data, dirty: LK.dirty } : { data: 'tk_b_' + id, dirty: 'tk_bd_' + id, meta: 'tk_bm_' + id, mdirty: 'tk_bmd_' + id };
 let persistT = 0;
@@ -165,7 +166,34 @@ function switchBook(id, quiet = false) {
   rebuildEntries();
   if (!quiet) { closeSheet(); render(); sync(); toast(bookIcon(id) + ' ' + bookName(id)); }
 }
+/* Category safety net: every category this phone has ever seen is kept in tk_cat_arch.
+   Categories can only be hidden, never deleted, so anything missing is put back:
+   from the archive, from shared books' lists, and as "পুরানো খাত" for expenses whose category definition was lost. */
+function archiveCats(list) {
+  const a = safe(localStorage.getItem('tk_cat_arch'), {}); let ch = false;
+  (list || []).forEach(c => { if (c?.id && JSON.stringify(a[c.id]) !== JSON.stringify(c)) { a[c.id] = { ...c }; ch = true; } });
+  if (ch) localStorage.setItem('tk_cat_arch', JSON.stringify(a));
+}
+function restoreCats() {
+  const st = S.settings, have = new Set(st.cats.map(c => c.id)), back = [];
+  const put = c => { if (c?.id && !have.has(c.id)) { have.add(c.id); back.push({ ...c }); } };
+  Object.values(safe(localStorage.getItem('tk_cat_arch'), {})).forEach(put);
+  Object.keys(localStorage).filter(k => k.startsWith('tk_bm_')).forEach(k => (safe(localStorage.getItem(k), {})?.cats || []).forEach(put));
+  const known = new Map(CATS.map(c => [c.id, c]));
+  let n = st.cats.filter(c => /^old\d+$/.test(c.lost || '')).length;
+  const used = new Set(Object.values(safe(localStorage.getItem(LK.data), {})?.entries || {}).map(e => e.cat));
+  used.forEach(id => {
+    if (!id || have.has(id)) return;
+    if (known.has(id)) return put(known.get(id));
+    n++; put({ id, bn: 'পুরানো খাত ' + dg(n), en: 'Old category ' + n, emoji: '🏷️', color: '#94A3B8', lost: 'old' + n });
+  });
+  if (!back.length) { archiveCats(st.cats); return 0; }
+  st.cats.push(...back); archiveCats(st.cats);
+  st.updatedAt = Date.now(); localStorage.setItem(LK.settings, JSON.stringify(st)); localStorage.setItem(LK.sdirty, '1');
+  return back.length;
+}
 function saveSettings() {
+  archiveCats(S.settings.cats);
   if (S.meta) saveMeta();
   S.settings.updatedAt = Date.now();
   localStorage.setItem(LK.settings, JSON.stringify(S.settings));
@@ -243,11 +271,13 @@ async function sync() {
     // 3) settings
     const rs = await store.getSettings();
     if (rs && (S.preferRemote || rs.updatedAt > (S.settings.updatedAt || 0))) {
-      const keepCats = S.settings.cats.filter(c => !rs.data.cats?.some(x => x.id === c.id) && bookList('me').some(e => e.cat === c.id));
-      S.settings = rs.data; S.settings.cats = [...(rs.data.cats || []), ...keepCats];
+      // categories are never deleted (only hidden), so keep every category from both sides
+      const remoteCats = rs.data.cats || [], extra = S.settings.cats.filter(c => !remoteCats.some(x => x.id === c.id));
+      S.settings = rs.data; S.settings.cats = [...remoteCats, ...extra];
       S.settings.updatedAt = rs.updatedAt; P = S.settings.prefs;
       localStorage.setItem(LK.settings, JSON.stringify(S.settings)); localStorage.removeItem(LK.sdirty);
-      applyPrefs(); changed = true;
+      if (extra.length) localStorage.setItem(LK.sdirty, '1');      // send the merged list back up
+      restoreCats(); applyPrefs(); applySeason(); changed = true;
     } else if (localStorage.getItem(LK.sdirty) || !rs) {
       await store.putSettings(S.settings, S.settings.updatedAt || Date.now());
       localStorage.removeItem(LK.sdirty);
@@ -500,6 +530,7 @@ async function boot() {
     const c = $('.cal'); if (c) c.classList.add(dir > 0 ? 'in-l' : 'in-r');
   });
   seasonGreet();
+  if (S.catsRestored) setTimeout(() => toast(t('catsRestored', { n: dg(S.catsRestored) }), { big: true }), 1200);
   await connectStore();
   runRecurring(); checkBadges(true);
   setInterval(() => { if (!document.hidden) sync(); }, 60000);
