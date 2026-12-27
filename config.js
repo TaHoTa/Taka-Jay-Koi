@@ -23,4 +23,4 @@ export const FREE_CATS = 20;       // categories allowed on the free plan (targe
 // 5) Payment method. "manual-bkash" now; later swap to a gateway module (see payments.js).
 export const PAYMENT_METHOD = "manual-bkash";
 
-export const APP_VERSION = "2.2.0";
+export const APP_VERSION = "2.2.1";
